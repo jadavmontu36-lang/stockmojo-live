@@ -8,7 +8,8 @@ import os
 import math
 import time
 import threading
-import requests
+import urllib.request
+import urllib.parse
 
 app = FastAPI()
 
@@ -58,19 +59,32 @@ CACHE_STORE = {
 STRATEGY_STATE = {
     "spot_status": "SCANNING",
     "spot_last_alert_key": "",
-    "ce_active_trade": None,   # {"strike": 24800, "entry": 171.0, "sl": 147.0, "target": 247.0, "time": "10:15"}
+    "ce_active_trade": None,
     "pe_active_trade": None,
     "ce_watch_key": "",
     "pe_watch_key": "",
-    "alert_logs": [],          # Live logs for UI Dashboard
-    "hit_history": []          # Target Hit History
+    "alert_logs": [],
+    "hit_history": []
 }
 
 def get_current_ist_time():
     return datetime.datetime.utcnow() + datetime.timedelta(hours=5, minutes=30)
 
+def _send_telegram_sync(text_msg: str):
+    """Uses Python built-in urllib (No external package needed) to send Telegram message."""
+    try:
+        url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+        payload = urllib.parse.urlencode({
+            "chat_id": TELEGRAM_CHAT_ID,
+            "text": f"📊 HARI 47-70 TERMINAL\n{text_msg}"
+        }).encode("utf-8")
+        req = urllib.request.Request(url, data=payload, method="POST")
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
 def send_telegram_alert(msg: str, unique_key: str = ""):
-    """Sends instant message to Telegram & logs to UI without duplicate spam."""
     ist_time = get_current_ist_time().strftime("%I:%M:%S %p")
     
     if unique_key and any(x.get("key") == unique_key for x in STRATEGY_STATE["alert_logs"][:15]):
@@ -80,18 +94,7 @@ def send_telegram_alert(msg: str, unique_key: str = ""):
     if len(STRATEGY_STATE["alert_logs"]) > 30:
         STRATEGY_STATE["alert_logs"].pop()
 
-    if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
-        def _post():
-            try:
-                url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
-                requests.post(
-                    url,
-                    json={"chat_id": TELEGRAM_CHAT_ID, "text": f"📊 HARI 47-70 TERMINAL\n{msg}"},
-                    timeout=5
-                )
-            except Exception as e:
-                print("Telegram Error:", e)
-        threading.Thread(target=_post, daemon=True).start()
+    threading.Thread(target=_send_telegram_sync, args=(msg,), daemon=True).start()
 
 # ==================== 3. INSTRUMENT & MARKET DATA HELPERS ====================
 def parse_expiry_date(e_str):
@@ -190,22 +193,15 @@ def calc_ema_series(candles, period=9):
 
 # ==================== 4. 47-70 STRATEGY ENGINE (SPOT + OPTION) ====================
 def evaluate_47_70_engine(spot, atm_strike, chain):
-    """
-    1. Selects ATM-closest CE & PE priced between 47 and 350 (e.g. 147-170, 47-70, 247-270).
-    2. Tracks Spot 47 Breakdown (Put Alert) & 70 Breakout (Call Alert).
-    3. Tracks Option 47-70 Watch Box, 70 Entry -> 147/247/347 Target, and 47 Stoploss.
-    """
     valid_ce = [r for r in chain if 47.0 <= r["ltp_ce"] <= 350.0]
     valid_pe = [r for r in chain if 47.0 <= r["ltp_pe"] <= 350.0]
 
-    # Sort by closeness to ATM strike first
     valid_ce.sort(key=lambda x: abs(x["strike"] - atm_strike))
     valid_pe.sort(key=lambda x: abs(x["strike"] - atm_strike))
 
     best_ce = valid_ce[0] if valid_ce else next((r for r in chain if r["strike"] == atm_strike), chain[len(chain)//2])
     best_pe = valid_pe[0] if valid_pe else next((r for r in chain if r["strike"] == atm_strike), chain[len(chain)//2])
 
-    # --- A. SPOT 47-70 LEVEL CHECK ---
     s_base = math.floor(spot / 100.0) * 100
     s_47 = s_base + 47
     s_70 = s_base + 70
@@ -231,7 +227,6 @@ def evaluate_47_70_engine(spot, atm_strike, chain):
                 key
             )
 
-    # --- B. OPTION STRIKE 47-70 ENGINE (CE & PE) ---
     def process_option_side(side: str, strike: int, ltp: float):
         trade_key = f"{side.lower()}_active_trade"
         watch_key = f"{side.lower()}_watch_key"
@@ -242,7 +237,6 @@ def evaluate_47_70_engine(spot, atm_strike, chain):
         lvl_70 = base_100 + 70.0
         tgt_147 = base_100 + 147.0
 
-        # 1. If already in an active trade, check Target Hit or 47 Stoploss Hit
         if active and active["strike"] == strike:
             if ltp >= active["target"]:
                 msg = (
@@ -268,7 +262,6 @@ def evaluate_47_70_engine(spot, atm_strike, chain):
             rem = round(active["target"] - ltp, 1)
             return {"status": f"🔒 LOCKED (બાકી: {rem} pts)", "sl": active["sl"], "target": active["target"], "lvl_47": lvl_47, "lvl_70": lvl_70}
 
-        # 2. Check if price is inside 47-70 Watch Box (47-70, 147-170, 247-270)
         if lvl_47 <= ltp <= lvl_70:
             w_id = f"WATCH_{side}_{strike}_{int(lvl_47)}_{int(lvl_70)}"
             if STRATEGY_STATE[watch_key] != w_id:
@@ -281,7 +274,6 @@ def evaluate_47_70_engine(spot, atm_strike, chain):
                 )
             return {"status": f"⚡ BOX ({int(lvl_47)}-{int(lvl_70)})", "sl": lvl_47, "target": tgt_147, "lvl_47": lvl_47, "lvl_70": lvl_70}
 
-        # 3. Check if price breaks above 70 level (Entry Trigger -> Target 147/247/347, SL 47/147/247)
         if lvl_70 < ltp < (lvl_70 + 18.0) and tgt_147 <= 350.0:
             STRATEGY_STATE[trade_key] = {
                 "strike": strike,
@@ -426,8 +418,12 @@ def reset_strategy_lock():
 
 @app.get("/api/test_telegram")
 def test_telegram():
-    send_telegram_alert("✅ ટેસ્ટ સફળ! તમારું 47-70 Terminal અને Telegram Bot લાઈવ જોડાઈ ગયું છે.", f"TEST_{int(time.time())}")
-    return {"status": "Telegram test message sent!"}
+    msg = "✅ ટેસ્ટ સફળ! તમારું 47-70 Terminal અને Telegram Bot લાઈવ જોડાઈ ગયું છે."
+    res = _send_telegram_sync(msg)
+    ist_time = get_current_ist_time().strftime("%I:%M:%S %p")
+    status_txt = "Telegram Sent ✅" if res.get("ok") else f"Error: {res}"
+    STRATEGY_STATE["alert_logs"].insert(0, {"time": ist_time, "msg": f"{msg}\n({status_txt})", "key": f"TEST_{int(time.time())}"})
+    return res
 
 # ==================== 6. SINGLE CLEAN PAGE: 3 CHARTS + OPTION CHAIN + 47-70 DASHBOARD ====================
 TERMINAL_HTML = r"""<!DOCTYPE html>
@@ -611,7 +607,9 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
         }
 
         async function testTelegram() {
-            await fetch('/api/test_telegram');
+            let r = await fetch('/api/test_telegram');
+            let d = await r.json();
+            alert("Telegram Response: " + JSON.stringify(d));
             fetchTerminal(false);
         }
 
