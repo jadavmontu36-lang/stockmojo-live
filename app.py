@@ -191,6 +191,37 @@ def calc_ema_series(candles, period=9):
         ema_list.append({"time": c["time"], "value": round(ema, 2)})
     return ema_list
 
+def get_today_open_price(candles, fallback_price):
+    """Finds today's 09:15 IST open candle price (or latest day open)."""
+    if not candles:
+        return fallback_price
+    ist_today_str = get_current_ist_time().strftime("%Y-%m-%d")
+    for c in candles:
+        c_date = (datetime.datetime.utcfromtimestamp(c["time"]) + datetime.timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d")
+        if c_date == ist_today_str:
+            return c["open"]
+    # Fallback to last available trading day's first candle
+    last_day_str = (datetime.datetime.utcfromtimestamp(candles[-1]["time"]) + datetime.timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d")
+    for c in candles:
+        c_date = (datetime.datetime.utcfromtimestamp(c["time"]) + datetime.timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d")
+        if c_date == last_day_str:
+            return c["open"]
+    return candles[0]["open"]
+
+def generate_4up_4down_levels(ref_price):
+    """Generates 4 slabs up and 4 slabs down (i = -4 to 4) of 47 and 70 levels just like Pine Script."""
+    base_100 = math.floor(ref_price / 100.0) * 100
+    levels = []
+    for i in range(-4, 5):
+        b = base_100 + (i * 100)
+        lvl_47 = b + 47
+        lvl_70 = b + 70
+        if lvl_47 > 0:
+            levels.append({"price": lvl_47, "type": "47", "is_current_slab": (i == 0)})
+        if lvl_70 > 0:
+            levels.append({"price": lvl_70, "type": "70", "is_current_slab": (i == 0)})
+    return levels
+
 # ==================== 4. 47-70 STRATEGY ENGINE (SPOT + OPTION) ====================
 def evaluate_47_70_engine(spot, atm_strike, chain):
     valid_ce = [r for r in chain if 47.0 <= r["ltp_ce"] <= 350.0]
@@ -378,9 +409,17 @@ def get_market_data(tf: str = "5m", selected_ce_strike: int = 0, selected_pe_str
         base_p = next((r["ltp_pe"] for r in chain if r["strike"] == active_pe), 160.0)
         pe_candles = [{"time": c["time"], "open": round(max(5.0, base_p - (c["open"] - spot)*0.5), 2), "high": round(max(5.0, base_p - (c["low"] - spot)*0.5), 2), "low": round(max(5.0, base_p - (c["high"] - spot)*0.5), 2), "close": round(max(5.0, base_p - (c["close"] - spot)*0.5), 2)} for c in spot_candles]
 
+    # Calculate Day Open & 4-Up / 4-Down Grid Levels (Pine Script Style)
+    spot_open = get_today_open_price(spot_candles, spot)
+    ce_open = get_today_open_price(ce_candles, ce_candles[-1]["close"])
+    pe_open = get_today_open_price(pe_candles, pe_candles[-1]["close"])
+
     s_base = math.floor(spot / 100.0) * 100
     result = {
         "spot": spot,
+        "spot_open": spot_open,
+        "ce_open": ce_open,
+        "pe_open": pe_open,
         "atm_strike": atm_strike,
         "active_expiry": active_expiry,
         "active_ce": active_ce,
@@ -392,6 +431,11 @@ def get_market_data(tf: str = "5m", selected_ce_strike: int = 0, selected_pe_str
         "pe_candles": pe_candles,
         "pe_ema9": calc_ema_series(pe_candles, 9),
         "chain": chain,
+        "grid_levels": {
+            "spot": generate_4up_4down_levels(spot_open),
+            "ce": generate_4up_4down_levels(ce_candles[-1]["close"]),
+            "pe": generate_4up_4down_levels(pe_candles[-1]["close"])
+        },
         "levels": {
             "spot_47": s_base + 47,
             "spot_70": s_base + 70,
@@ -406,6 +450,36 @@ def get_market_data(tf: str = "5m", selected_ce_strike: int = 0, selected_pe_str
         CACHE_STORE["market_data"] = result
         CACHE_STORE["market_time"] = now
     return result
+
+# ==================== 6. BACKGROUND AUTO-SCANNER (RUNS EVEN IF BROWSER IS CLOSED) ====================
+def _background_market_scanner():
+    """Automatically scans live market every 4 seconds during Indian market hours (9:15 AM - 3:30 PM IST)."""
+    last_reset_day = None
+    while True:
+        try:
+            ist_now = get_current_ist_time()
+            if last_reset_day != ist_now.date():
+                last_reset_day = ist_now.date()
+                STRATEGY_STATE["ce_active_trade"] = None
+                STRATEGY_STATE["pe_active_trade"] = None
+                STRATEGY_STATE["ce_watch_key"] = ""
+                STRATEGY_STATE["pe_watch_key"] = ""
+                STRATEGY_STATE["spot_last_alert_key"] = ""
+
+            is_weekday = ist_now.weekday() < 5
+            mins_now = ist_now.hour * 60 + ist_now.minute
+            is_market_hours = (9 * 60 + 15) <= mins_now <= (15 * 60 + 30)
+
+            if is_weekday and is_market_hours:
+                get_market_data()
+        except Exception as e:
+            print("Background Scanner Error:", e)
+        time.sleep(4.0)
+
+@app.on_event("startup")
+def start_background_scanner():
+    threading.Thread(target=_background_market_scanner, daemon=True).start()
+    print("🚀 Background 47-70 Auto-Scanner Started!")
 
 @app.post("/api/reset_lock")
 def reset_strategy_lock():
@@ -425,7 +499,7 @@ def test_telegram():
     STRATEGY_STATE["alert_logs"].insert(0, {"time": ist_time, "msg": f"{msg}\n({status_txt})", "key": f"TEST_{int(time.time())}"})
     return res
 
-# ==================== 6. SINGLE CLEAN PAGE: 3 CHARTS + OPTION CHAIN + 47-70 DASHBOARD ====================
+# ==================== 7. SINGLE CLEAN PAGE: 3 CHARTS + OPTION CHAIN + 47-70 DASHBOARD ====================
 TERMINAL_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
@@ -497,7 +571,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
     <div class="workspace">
         <div class="charts-column">
             <div class="spot-card">
-                <div class="chart-lbl" id="lbl_spot" style="color:#38bdf8;">NIFTY 50 SPOT • 47/70 LEVELS + 9 EMA</div>
+                <div class="chart-lbl" id="lbl_spot" style="color:#38bdf8;">NIFTY 50 SPOT • 4 UP & 4 DOWN (47/70 LEVELS) + DAY OPEN</div>
                 <div id="chart_spot" class="chart-box"></div>
             </div>
             <div class="opt-row">
@@ -583,6 +657,41 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
         let sLines = [], ceLines = [], peLines = [];
         let selectedCE = 0, selectedPE = 0;
 
+        function buildGridPriceLines(gridArr, dayOpenPrice, activeTarget = 0) {
+            let lines = [];
+            if (dayOpenPrice && dayOpenPrice > 0) {
+                lines.push({
+                    price: dayOpenPrice,
+                    color: '#fde047',
+                    width: 2,
+                    style: LightweightCharts.LineStyle.Dashed,
+                    title: 'OPEN ' + dayOpenPrice.toFixed(1)
+                });
+            }
+            if (activeTarget && activeTarget > 0) {
+                lines.push({
+                    price: activeTarget,
+                    color: '#38bdf8',
+                    width: 2,
+                    style: LightweightCharts.LineStyle.Solid,
+                    title: 'TGT ' + activeTarget
+                });
+            }
+            if (gridArr) {
+                gridArr.forEach(lvl => {
+                    const is70 = lvl.type === '70';
+                    lines.push({
+                        price: lvl.price,
+                        color: is70 ? 'rgba(0, 230, 118, 0.75)' : 'rgba(255, 152, 0, 0.75)',
+                        width: lvl.is_current_slab ? 2 : 1,
+                        style: lvl.is_current_slab ? LightweightCharts.LineStyle.Solid : LightweightCharts.LineStyle.Dotted,
+                        title: String(lvl.price)
+                    });
+                });
+            }
+            return lines;
+        }
+
         function updatePriceLines(series, existingLines, levelsList) {
             existingLines.forEach(l => series.removePriceLine(l));
             existingLines.length = 0;
@@ -591,7 +700,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                     price: lvl.price,
                     color: lvl.color,
                     lineWidth: lvl.width || 1,
-                    lineStyle: lvl.style || LightweightCharts.LineStyle.Dashed,
+                    lineStyle: lvl.style,
                     axisLabelVisible: true,
                     title: lvl.title
                 }));
@@ -625,10 +734,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                 if (d.candles) {
                     sSeries.setData(d.candles.map(c => ({ time: c.time + 19800, open: c.open, high: c.high, low: c.low, close: c.close })));
                     sEmaSeries.setData(d.spot_ema9.map(e => ({ time: e.time + 19800, value: e.value })));
-                    updatePriceLines(sSeries, sLines, [
-                        { price: d.levels.spot_70, color: '#00e676', width: 2, title: '70 (CE BUY)' },
-                        { price: d.levels.spot_47, color: '#ff9800', width: 2, title: '47 (PE SELL)' }
-                    ]);
+                    updatePriceLines(sSeries, sLines, buildGridPriceLines(d.grid_levels.spot, d.spot_open, 0));
                 }
 
                 if (d.ce_candles) {
@@ -636,11 +742,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                     ceSeries.setData(d.ce_candles.map(c => ({ time: c.time + 19800, open: c.open, high: c.high, low: c.low, close: c.close })));
                     ceEmaSeries.setData(d.ce_ema9.map(e => ({ time: e.time + 19800, value: e.value })));
                     document.getElementById('lbl_ce').innerText = `CALL: ${d.active_ce} CE (₹${lastCe}) • ${d.levels.ce.status}`;
-                    updatePriceLines(ceSeries, ceLines, [
-                        { price: d.levels.ce.target, color: '#38bdf8', width: 2, title: 'TGT ' + d.levels.ce.target },
-                        { price: d.levels.ce.lvl_70, color: '#00e676', width: 2, title: '70 ENTRY' },
-                        { price: d.levels.ce.lvl_47, color: '#ff3d71', width: 2, title: '47 SL' }
-                    ]);
+                    updatePriceLines(ceSeries, ceLines, buildGridPriceLines(d.grid_levels.ce, d.ce_open, d.levels.ce.target));
                 }
 
                 if (d.pe_candles) {
@@ -648,11 +750,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                     peSeries.setData(d.pe_candles.map(c => ({ time: c.time + 19800, open: c.open, high: c.high, low: c.low, close: c.close })));
                     peEmaSeries.setData(d.pe_ema9.map(e => ({ time: e.time + 19800, value: e.value })));
                     document.getElementById('lbl_pe').innerText = `PUT: ${d.active_pe} PE (₹${lastPe}) • ${d.levels.pe.status}`;
-                    updatePriceLines(peSeries, peLines, [
-                        { price: d.levels.pe.target, color: '#38bdf8', width: 2, title: 'TGT ' + d.levels.pe.target },
-                        { price: d.levels.pe.lvl_70, color: '#00e676', width: 2, title: '70 ENTRY' },
-                        { price: d.levels.pe.lvl_47, color: '#ff3d71', width: 2, title: '47 SL' }
-                    ]);
+                    updatePriceLines(peSeries, peLines, buildGridPriceLines(d.grid_levels.pe, d.pe_open, d.levels.pe.target));
                 }
 
                 if (fit) {
