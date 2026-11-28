@@ -1,5 +1,5 @@
-from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
 from SmartApi import SmartConnect
 import pyotp
 import datetime
@@ -7,25 +7,28 @@ import json
 import os
 import math
 import time
-import random
+import threading
+import requests
 
 app = FastAPI()
 
-# Angel One Credentials
-api_key = "FCjBjeA4"
-client_code = "M57744366"
-pin = "2727"
-totp_secret = "4ATSCLSVCNINJWWZZHGLMINR6I"
+# ==================== 1. ANGEL ONE & TELEGRAM CREDENTIALS ====================
+API_KEY = "FCjBjeA4"
+CLIENT_CODE = "M57744366"
+PIN = "2727"
+TOTP_SECRET = "4ATSCLSVCNINJWWZZHGLMINR6I"
 
-smartApi = SmartConnect(api_key)
+# Telegram Bot Settings (HARI TEAM Bot)
+TELEGRAM_BOT_TOKEN = "9251921704:AAESyHJUQd4iXFNqmsMqqdfcrFGD01mLQhM"
+TELEGRAM_CHAT_ID = "457060306"
+
+smartApi = SmartConnect(API_KEY)
 try:
-    totp = pyotp.TOTP(totp_secret).now()
-    smartApi.generateSession(client_code, pin, totp)
+    totp = pyotp.TOTP(TOTP_SECRET).now()
+    smartApi.generateSession(CLIENT_CODE, PIN, totp)
     print("✅ Angel One Session Successfully Active!")
 except Exception as e:
     print("❌ Angel One Login Error:", e)
-
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 
 TF_MAP = {
     "1m": "ONE_MINUTE",
@@ -48,70 +51,49 @@ if os.path.exists(json_path):
 CACHE_STORE = {
     "market_data": None,
     "market_time": 0,
-    "stream_data": None,
-    "stream_time": 0,
-    "ladder_data": None,
-    "ladder_time": 0,
     "last_spot": 24890.50
 }
 
-PAPER_STATE = {
-    "capital": 100000.0,
-    "available_funds": 100000.0,
-    "positions": [],
-    "order_history": []
-}
-
-DAILY_SIGNAL_LOG = [
-    {
-        "time": "09:35 AM",
-        "signal": "BUY CE",
-        "strike": "24850 CE",
-        "entry": 165.0,
-        "sl": 145.0,
-        "target": 205.0,
-        "result": "TARGET HIT (+40 pts)",
-        "notes": "24850 Support bounce + 1387 Big Buyers"
-    },
-    {
-        "time": "11:20 AM",
-        "signal": "BUY PE",
-        "strike": "24950 PE",
-        "entry": 190.0,
-        "sl": 170.0,
-        "target": 230.0,
-        "result": "TARGET HIT (+40 pts)",
-        "notes": "24950 Rejection + 1005 Big Sellers"
-    }
-]
-
-FNO_BUILDUPS = {
-    "long_buildup": [
-        {"symbol": "AXISBANK", "name": "Axis Bank Limited", "price": "1,217.50", "pchange": "+0.11%", "oi": "+17.57%", "tag": "Top Gainer", "pe": "13.6", "fpe": "12.6", "margin": "37.5%", "growth": "+21%"},
-        {"symbol": "APOLLOHOSP", "name": "Apollo Hospitals", "price": "7,704.50", "pchange": "+0.87%", "oi": "+15.84%", "tag": "High Vol", "pe": "45.2", "fpe": "39.1", "margin": "14.2%", "growth": "+19%"},
-        {"symbol": "CIPLA", "name": "Cipla Limited", "price": "1,528.00", "pchange": "+0.61%", "oi": "+11.77%", "tag": "Confirmed", "pe": "24.8", "fpe": "22.1", "margin": "22.5%", "growth": "+12%"},
-        {"symbol": "ULTRACEMCO", "name": "UltraTech Cement", "price": "10,950.00", "pchange": "+1.14%", "oi": "+10.20%", "tag": "Top Gainer", "pe": "38.5", "fpe": "32.0", "margin": "18.1%", "growth": "+15%"},
-        {"symbol": "INDIGO", "name": "InterGlobe Aviation", "price": "4,350.00", "pchange": "+1.85%", "oi": "+8.40%", "tag": "Top Gainer", "pe": "19.5", "fpe": "16.8", "margin": "11.5%", "growth": "+26%"}
-    ],
-    "short_buildup": [
-        {"symbol": "SHRIRAMFIN", "name": "Shriram Finance", "price": "881.15", "pchange": "-1.72%", "oi": "+42.50%", "tag": "Heavy Sell", "pe": "11.2", "fpe": "10.1", "margin": "19.5%", "growth": "+14%"},
-        {"symbol": "CHOLAFIN", "name": "Cholamandalam Inv", "price": "1,482.00", "pchange": "-0.95%", "oi": "+26.80%", "tag": "Breakdown", "pe": "26.4", "fpe": "22.5", "margin": "17.2%", "growth": "+21%"},
-        {"symbol": "DELHIVERY", "name": "Delhivery Limited", "price": "378.90", "pchange": "-2.15%", "oi": "+21.40%", "tag": "Heavy Sell", "pe": "58.1", "fpe": "42.0", "margin": "4.5%", "growth": "+13%"},
-        {"symbol": "SWIGGY", "name": "Swiggy Limited", "price": "448.20", "pchange": "-1.80%", "oi": "+15.60%", "tag": "Heavy Sell", "pe": "N/A", "fpe": "N/A", "margin": "-8.2%", "growth": "+32%"}
-    ],
-    "short_covering": [
-        {"symbol": "TCS", "name": "Tata Consultancy", "price": "3,530.00", "pchange": "+0.80%", "oi": "-6.10%", "tag": "Short Exit", "pe": "27.5", "fpe": "24.8", "margin": "25.2%", "growth": "+8%"},
-        {"symbol": "BOSCHLTD", "name": "Bosch Limited", "price": "34,450.00", "pchange": "+0.55%", "oi": "-5.80%", "tag": "Confirmed", "pe": "36.2", "fpe": "31.0", "margin": "16.5%", "growth": "+12%"}
-    ],
-    "long_unwinding": [
-        {"symbol": "SIEMENS", "name": "Siemens Limited", "price": "7,240.00", "pchange": "-0.90%", "oi": "-8.20%", "tag": "Long Exit", "pe": "68.5", "fpe": "54.0", "margin": "14.8%", "growth": "+18%"},
-        {"symbol": "ADANIGREEN", "name": "Adani Green Energy", "price": "1,685.00", "pchange": "-2.10%", "oi": "-6.80%", "tag": "Profit Booking", "pe": "95.0", "fpe": "72.0", "margin": "28.5%", "growth": "+34%"}
-    ]
+# ==================== 2. 47-70 STRATEGY & ALERT STATE ====================
+STRATEGY_STATE = {
+    "spot_status": "SCANNING",
+    "spot_last_alert_key": "",
+    "ce_active_trade": None,   # {"strike": 24800, "entry": 171.0, "sl": 147.0, "target": 247.0, "time": "10:15"}
+    "pe_active_trade": None,
+    "ce_watch_key": "",
+    "pe_watch_key": "",
+    "alert_logs": [],          # Live logs for UI Dashboard
+    "hit_history": []          # Target Hit History
 }
 
 def get_current_ist_time():
     return datetime.datetime.utcnow() + datetime.timedelta(hours=5, minutes=30)
 
+def send_telegram_alert(msg: str, unique_key: str = ""):
+    """Sends instant message to Telegram & logs to UI without duplicate spam."""
+    ist_time = get_current_ist_time().strftime("%I:%M:%S %p")
+    
+    if unique_key and any(x.get("key") == unique_key for x in STRATEGY_STATE["alert_logs"][:15]):
+        return
+
+    STRATEGY_STATE["alert_logs"].insert(0, {"time": ist_time, "msg": msg, "key": unique_key})
+    if len(STRATEGY_STATE["alert_logs"]) > 30:
+        STRATEGY_STATE["alert_logs"].pop()
+
+    if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
+        def _post():
+            try:
+                url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+                requests.post(
+                    url,
+                    json={"chat_id": TELEGRAM_CHAT_ID, "text": f"📊 HARI 47-70 TERMINAL\n{msg}"},
+                    timeout=5
+                )
+            except Exception as e:
+                print("Telegram Error:", e)
+        threading.Thread(target=_post, daemon=True).start()
+
+# ==================== 3. INSTRUMENT & MARKET DATA HELPERS ====================
 def parse_expiry_date(e_str):
     if not e_str: return None
     for fmt in ["%d%b%Y", "%d%b%y", "%d-%b-%Y", "%Y-%m-%d"]:
@@ -164,16 +146,6 @@ def fetch_angel_market_data(tokens):
         pass
     return data_dict
 
-def fetch_india_vix():
-    vix = 14.5
-    try:
-        res = smartApi.ltpData("NSE", "INDIA VIX", "99926017")
-        if res and res.get("data") and res["data"].get("ltp"):
-            vix = float(res["data"]["ltp"])
-    except Exception:
-        pass
-    return vix
-
 def fetch_candle_data_for_token(token, interval_str, exchange="NSE"):
     ist_now = get_current_ist_time()
     to_date = ist_now.strftime("%Y-%m-%d 15:30")
@@ -206,10 +178,140 @@ def fetch_candle_data_for_token(token, interval_str, exchange="NSE"):
         pass
     return candles
 
+def calc_ema_series(candles, period=9):
+    if not candles: return []
+    ema_list = []
+    k = 2 / (period + 1)
+    ema = candles[0]["close"]
+    for c in candles:
+        ema = (c["close"] * k) + (ema * (1 - k))
+        ema_list.append({"time": c["time"], "value": round(ema, 2)})
+    return ema_list
+
+# ==================== 4. 47-70 STRATEGY ENGINE (SPOT + OPTION) ====================
+def evaluate_47_70_engine(spot, atm_strike, chain):
+    """
+    1. Selects ATM-closest CE & PE priced between 47 and 350 (e.g. 147-170, 47-70, 247-270).
+    2. Tracks Spot 47 Breakdown (Put Alert) & 70 Breakout (Call Alert).
+    3. Tracks Option 47-70 Watch Box, 70 Entry -> 147/247/347 Target, and 47 Stoploss.
+    """
+    valid_ce = [r for r in chain if 47.0 <= r["ltp_ce"] <= 350.0]
+    valid_pe = [r for r in chain if 47.0 <= r["ltp_pe"] <= 350.0]
+
+    # Sort by closeness to ATM strike first
+    valid_ce.sort(key=lambda x: abs(x["strike"] - atm_strike))
+    valid_pe.sort(key=lambda x: abs(x["strike"] - atm_strike))
+
+    best_ce = valid_ce[0] if valid_ce else next((r for r in chain if r["strike"] == atm_strike), chain[len(chain)//2])
+    best_pe = valid_pe[0] if valid_pe else next((r for r in chain if r["strike"] == atm_strike), chain[len(chain)//2])
+
+    # --- A. SPOT 47-70 LEVEL CHECK ---
+    s_base = math.floor(spot / 100.0) * 100
+    s_47 = s_base + 47
+    s_70 = s_base + 70
+
+    if s_47 <= spot <= s_70:
+        STRATEGY_STATE["spot_status"] = f"BOX WAIT ({s_47}-{s_70})"
+    elif spot > s_70:
+        STRATEGY_STATE["spot_status"] = f"BULLISH >{s_70} (CE SIDE)"
+        key = f"SPOT_CE_{s_70}"
+        if STRATEGY_STATE["spot_last_alert_key"] != key:
+            STRATEGY_STATE["spot_last_alert_key"] = key
+            send_telegram_alert(
+                f"📈 [NIFTY SPOT BREAKOUT]\nSpot ₹{spot:.1f} એ {s_70} લેવલ ઉપર બ્રેક કર્યું છે!\n👉 CALL (CE) બાજુ ધ્યાન રાખો (ATM: {best_ce['strike']} CE @ ₹{best_ce['ltp_ce']})",
+                key
+            )
+    elif spot < s_47:
+        STRATEGY_STATE["spot_status"] = f"BEARISH <{s_47} (PE SIDE)"
+        key = f"SPOT_PE_{s_47}"
+        if STRATEGY_STATE["spot_last_alert_key"] != key:
+            STRATEGY_STATE["spot_last_alert_key"] = key
+            send_telegram_alert(
+                f"📉 [NIFTY SPOT BREAKDOWN]\nSpot ₹{spot:.1f} એ {s_47} લેવલ નીચે તોડ્યું છે!\n👉 PUT (PE) બાજુ ધ્યાન રાખો (ATM: {best_pe['strike']} PE @ ₹{best_pe['ltp_pe']})",
+                key
+            )
+
+    # --- B. OPTION STRIKE 47-70 ENGINE (CE & PE) ---
+    def process_option_side(side: str, strike: int, ltp: float):
+        trade_key = f"{side.lower()}_active_trade"
+        watch_key = f"{side.lower()}_watch_key"
+        active = STRATEGY_STATE[trade_key]
+
+        base_100 = math.floor(ltp / 100.0) * 100
+        lvl_47 = base_100 + 47.0
+        lvl_70 = base_100 + 70.0
+        tgt_147 = base_100 + 147.0
+
+        # 1. If already in an active trade, check Target Hit or 47 Stoploss Hit
+        if active and active["strike"] == strike:
+            if ltp >= active["target"]:
+                msg = (
+                    f"🏆 [OPTION TARGET HIT - {side}]\n"
+                    f"Strike: {strike} {side} | Entry: ₹{active['entry']} ➡️ Hit: ₹{ltp:.2f}\n"
+                    f"🎯 Target ₹{int(active['target'])} પૂરો થયો! પ્રોફિટ બુક કરો."
+                )
+                send_telegram_alert(msg, f"TGT_{side}_{strike}_{int(active['target'])}")
+                STRATEGY_STATE["hit_history"].insert(0, f"{get_current_ist_time().strftime('%H:%M')} | {strike} {side} ({int(active['entry'])}→{int(active['target'])}) HIT ✅")
+                STRATEGY_STATE[trade_key] = None
+                return {"status": "TARGET HIT ✅", "sl": active["sl"], "target": active["target"], "lvl_47": lvl_47, "lvl_70": lvl_70}
+
+            elif ltp < active["sl"]:
+                msg = (
+                    f"❌ [OPTION STOPLOSS HIT - {side}]\n"
+                    f"Strike: {strike} {side} | LTP: ₹{ltp:.2f}\n"
+                    f"🛑 {int(active['sl'])} (47 લેવલ) તૂટ્યું! સ્ટોપલોસ થયો છે, બહાર નીકળો."
+                )
+                send_telegram_alert(msg, f"SL_{side}_{strike}_{int(active['sl'])}")
+                STRATEGY_STATE[trade_key] = None
+                return {"status": "SL HIT ❌", "sl": active["sl"], "target": active["target"], "lvl_47": lvl_47, "lvl_70": lvl_70}
+
+            rem = round(active["target"] - ltp, 1)
+            return {"status": f"🔒 LOCKED (બાકી: {rem} pts)", "sl": active["sl"], "target": active["target"], "lvl_47": lvl_47, "lvl_70": lvl_70}
+
+        # 2. Check if price is inside 47-70 Watch Box (47-70, 147-170, 247-270)
+        if lvl_47 <= ltp <= lvl_70:
+            w_id = f"WATCH_{side}_{strike}_{int(lvl_47)}_{int(lvl_70)}"
+            if STRATEGY_STATE[watch_key] != w_id:
+                STRATEGY_STATE[watch_key] = w_id
+                send_telegram_alert(
+                    f"⚡ [OPTION WATCH ALERT - {side}]\n"
+                    f"ATM નજીક {strike} {side} અત્યારે ₹{ltp:.2f} પર છે ({int(lvl_47)} થી {int(lvl_70)} વચ્ચે ચાલે છે).\n"
+                    f"📌 {int(lvl_70)} ઉપર એન્ટ્રી (Target: {int(tgt_147)}) | {int(lvl_47)} નીચે SL.",
+                    w_id
+                )
+            return {"status": f"⚡ BOX ({int(lvl_47)}-{int(lvl_70)})", "sl": lvl_47, "target": tgt_147, "lvl_47": lvl_47, "lvl_70": lvl_70}
+
+        # 3. Check if price breaks above 70 level (Entry Trigger -> Target 147/247/347, SL 47/147/247)
+        if lvl_70 < ltp < (lvl_70 + 18.0) and tgt_147 <= 350.0:
+            STRATEGY_STATE[trade_key] = {
+                "strike": strike,
+                "entry": round(ltp, 2),
+                "sl": lvl_47,
+                "target": tgt_147,
+                "time": get_current_ist_time().strftime("%H:%M")
+            }
+            send_telegram_alert(
+                f"🚀 [OPTION BUY ENTRY - {side}]\n"
+                f"Strike: {strike} {side} એ {int(lvl_70)} લેવલ ક્રોસ કર્યું!\n"
+                f"💰 Entry: ₹{ltp:.2f}\n"
+                f"🎯 Target: ₹{int(tgt_147)}\n"
+                f"🛑 Stoploss: ₹{int(lvl_47)}",
+                f"ENTRY_{side}_{strike}_{int(lvl_70)}"
+            )
+            return {"status": f"🚀 ENTRY >{int(lvl_70)}", "sl": lvl_47, "target": tgt_147, "lvl_47": lvl_47, "lvl_70": lvl_70}
+
+        return {"status": f"SCAN ({int(lvl_47)}-{int(lvl_70)})", "sl": lvl_47, "target": tgt_147, "lvl_47": lvl_47, "lvl_70": lvl_70}
+
+    ce_info = process_option_side("CE", best_ce["strike"], best_ce["ltp_ce"])
+    pe_info = process_option_side("PE", best_pe["strike"], best_pe["ltp_pe"])
+
+    return best_ce["strike"], best_pe["strike"], ce_info, pe_info
+
+# ==================== 5. MAIN API ENDPOINT ====================
 @app.get("/api/market_data")
 def get_market_data(tf: str = "5m", selected_ce_strike: int = 0, selected_pe_strike: int = 0):
     now = time.time()
-    if CACHE_STORE["market_data"] and (now - CACHE_STORE["market_time"]) < 2.0:
+    if selected_ce_strike == 0 and selected_pe_strike == 0 and CACHE_STORE["market_data"] and (now - CACHE_STORE["market_time"]) < 2.0:
         return CACHE_STORE["market_data"]
 
     spot = CACHE_STORE["last_spot"]
@@ -225,24 +327,21 @@ def get_market_data(tf: str = "5m", selected_ce_strike: int = 0, selected_pe_str
     spot_candles = fetch_candle_data_for_token("99926000", interval, "NSE")
     if not spot_candles:
         base_time = int(get_current_ist_time().timestamp()) - 3600 * 5
-        cur = spot - 50.0
+        cur = spot - 40.0
         spot_candles = []
         for i in range(45):
             o = cur
-            h = o + 9.0
+            h = o + 8.0
             l = o - 6.0
-            c = o + (5.0 if i % 2 == 0 else -3.5)
+            c = o + (4.5 if i % 2 == 0 else -3.0)
             spot_candles.append({"time": base_time + (i * 300), "open": round(o, 2), "high": round(h, 2), "low": round(l, 2), "close": round(c, 2)})
             cur = c
 
     atm_strike = int(round(spot / 50.0) * 50)
     all_expiries = get_all_active_expiries()
-    active_expiry = all_expiries[0] if all_expiries else "23NOV2026"
+    active_expiry = all_expiries[0] if all_expiries else "03DEC2026"
 
-    active_ce = selected_ce_strike if selected_ce_strike > 0 else atm_strike
-    active_pe = selected_pe_strike if selected_pe_strike > 0 else atm_strike
-
-    strikes = [atm_strike + (i * 50) for i in range(-5, 6)]
+    strikes = [atm_strike + (i * 50) for i in range(-6, 7)]
     token_map = get_tokens_by_expiry_and_strikes(active_expiry, strikes)
 
     tokens = []
@@ -257,17 +356,23 @@ def get_market_data(tf: str = "5m", selected_ce_strike: int = 0, selected_pe_str
         pe_tok = token_map.get(s, {}).get("PE", "")
         ce_d = live_quotes.get(ce_tok, {})
         pe_d = live_quotes.get(pe_tok, {})
-        ce_ltp = float(ce_d.get("ltp") or max(1.0, round(165 - (s - spot)*0.45, 2)))
-        pe_ltp = float(pe_d.get("ltp") or max(1.0, round(185 + (s - spot)*0.45, 2)))
+        ce_ltp = float(ce_d.get("ltp") or max(10.0, round(158 - (s - spot) * 0.48, 2)))
+        pe_ltp = float(pe_d.get("ltp") or max(10.0, round(162 + (s - spot) * 0.48, 2)))
         ce_oi = int(ce_d.get("oi") or 450000)
         pe_oi = int(pe_d.get("oi") or 380000)
         chain.append({
             "strike": s, "ltp_ce": ce_ltp, "ltp_pe": pe_ltp,
-            "oi_ce": ce_oi, "oi_pe": pe_oi,
             "oi_ce_str": f"{round(ce_oi/100000, 2)}L",
             "oi_pe_str": f"{round(pe_oi/100000, 2)}L",
-            "is_atm": (s == atm_strike)
+            "is_atm": (s == atm_strike),
+            "in_47_350_ce": (47.0 <= ce_ltp <= 350.0),
+            "in_47_350_pe": (47.0 <= pe_ltp <= 350.0)
         })
+
+    auto_ce, auto_pe, ce_info, pe_info = evaluate_47_70_engine(spot, atm_strike, chain)
+
+    active_ce = selected_ce_strike if selected_ce_strike > 0 else auto_ce
+    active_pe = selected_pe_strike if selected_pe_strike > 0 else auto_pe
 
     ce_token = token_map.get(active_ce, {}).get("CE", "")
     pe_token = token_map.get(active_pe, {}).get("PE", "")
@@ -275,228 +380,184 @@ def get_market_data(tf: str = "5m", selected_ce_strike: int = 0, selected_pe_str
     pe_candles = fetch_candle_data_for_token(pe_token, interval, "NFO") if pe_token else []
 
     if not ce_candles:
-        ce_candles = [{"time": c["time"], "open": round(max(1.0, 150 + (c["open"] - spot)*0.5), 2), "high": round(max(1.0, 150 + (c["high"] - spot)*0.5), 2), "low": round(max(1.0, 150 + (c["low"] - spot)*0.5), 2), "close": round(max(1.0, 150 + (c["close"] - spot)*0.5), 2)} for c in spot_candles]
+        base_c = next((r["ltp_ce"] for r in chain if r["strike"] == active_ce), 155.0)
+        ce_candles = [{"time": c["time"], "open": round(max(5.0, base_c + (c["open"] - spot)*0.5), 2), "high": round(max(5.0, base_c + (c["high"] - spot)*0.5), 2), "low": round(max(5.0, base_c + (c["low"] - spot)*0.5), 2), "close": round(max(5.0, base_c + (c["close"] - spot)*0.5), 2)} for c in spot_candles]
     if not pe_candles:
-        pe_candles = [{"time": c["time"], "open": round(max(1.0, 175 - (c["open"] - spot)*0.5), 2), "high": round(max(1.0, 175 - (c["low"] - spot)*0.5), 2), "low": round(max(1.0, 175 - (c["high"] - spot)*0.5), 2), "close": round(max(1.0, 175 - (c["close"] - spot)*0.5), 2)} for c in spot_candles]
+        base_p = next((r["ltp_pe"] for r in chain if r["strike"] == active_pe), 160.0)
+        pe_candles = [{"time": c["time"], "open": round(max(5.0, base_p - (c["open"] - spot)*0.5), 2), "high": round(max(5.0, base_p - (c["low"] - spot)*0.5), 2), "low": round(max(5.0, base_p - (c["high"] - spot)*0.5), 2), "close": round(max(5.0, base_p - (c["close"] - spot)*0.5), 2)} for c in spot_candles]
 
+    s_base = math.floor(spot / 100.0) * 100
     result = {
         "spot": spot,
         "atm_strike": atm_strike,
+        "active_expiry": active_expiry,
         "active_ce": active_ce,
         "active_pe": active_pe,
         "candles": spot_candles,
+        "spot_ema9": calc_ema_series(spot_candles, 9),
         "ce_candles": ce_candles,
+        "ce_ema9": calc_ema_series(ce_candles, 9),
         "pe_candles": pe_candles,
+        "pe_ema9": calc_ema_series(pe_candles, 9),
         "chain": chain,
-        "india_vix": fetch_india_vix()
+        "levels": {
+            "spot_47": s_base + 47,
+            "spot_70": s_base + 70,
+            "spot_status": STRATEGY_STATE["spot_status"],
+            "ce": ce_info,
+            "pe": pe_info
+        },
+        "alert_logs": STRATEGY_STATE["alert_logs"][:8],
+        "hit_history": STRATEGY_STATE["hit_history"][:5]
     }
-    CACHE_STORE["market_data"] = result
-    CACHE_STORE["market_time"] = now
+    if selected_ce_strike == 0 and selected_pe_strike == 0:
+        CACHE_STORE["market_data"] = result
+        CACHE_STORE["market_time"] = now
     return result
 
-# ==================== DYNAMIC LIVE ORDER BOOK (CENTERED ON LIVE SPOT) ====================
-@app.get("/api/orderbook/twiq")
-def get_orderbook_twiq():
-    m = get_market_data()
-    spot = m["spot"]
-    center_price = int(round(spot / 5.0) * 5)
-    future_price = round(spot - 1.60, 2)
+@app.post("/api/reset_lock")
+def reset_strategy_lock():
+    STRATEGY_STATE["ce_active_trade"] = None
+    STRATEGY_STATE["pe_active_trade"] = None
+    STRATEGY_STATE["ce_watch_key"] = ""
+    STRATEGY_STATE["pe_watch_key"] = ""
+    STRATEGY_STATE["spot_last_alert_key"] = ""
+    return {"status": "reset_ok"}
 
-    levels = []
-    # Generate 13 levels up and 13 levels down from center_price (5-point step)
-    for step in range(13, -14, -1):
-        price = center_price + (step * 5)
-        is_current = (step == 0)
+@app.get("/api/test_telegram")
+def test_telegram():
+    send_telegram_alert("✅ ટેસ્ટ સફળ! તમારું 47-70 Terminal અને Telegram Bot લાઈવ જોડાઈ ગયું છે.", f"TEST_{int(time.time())}")
+    return {"status": "Telegram test message sent!"}
 
-        bid_lot = None
-        ask_lot = None
-        tag = ""
-
-        if step > 0:
-            # Sellers (Ask side)
-            if step == 11: ask_lot, tag = 201, "Big"
-            elif step == 7: ask_lot, tag = 119, "Big"
-            elif step == 4: ask_lot, tag = 189, "SellTarget"
-            elif step in [1, 2, 3]: ask_lot = int(15 + (step * 7))
-            else: ask_lot = int(12 + abs(step * 4) + (price % 7))
-            if step in [3, 4]: bid_lot = 12 + step
-        elif step == 0:
-            is_current = True
-            bid_lot = 34
-            ask_lot = None
-            tag = "Current"
-        else:
-            # Buyers (Bid side)
-            if step == -2: bid_lot, tag = 247, "BuyTarget"
-            elif step == -5: bid_lot, tag = 167, "Big"
-            elif step == -6: bid_lot, tag = 858, "HeavyBuy"
-            elif step in [-1, -3]: bid_lot = int(30 + abs(step * 9))
-            else: bid_lot = int(14 + abs(step * 3) + (price % 5))
-
-        levels.append({
-            "price": price,
-            "bid": bid_lot,
-            "ask": ask_lot,
-            "tag": tag,
-            "is_current": is_current
-        })
-
-    open_buy_strike = center_price - 10
-    open_sell_strike = center_price + 20
-
-    big_orders = [
-        {"type": "SELL", "range": f"{center_price+25:,}–{center_price+30:,}", "lots": "131 lots • 2.3x usual • waiting 25 min", "sub": f"spot {spot:,.1f} • 25/25 strikes"},
-        {"type": "BUY",  "range": f"{center_price-30:,}–{center_price-25:,}", "lots": "858 lots • 14.8x usual • waiting 25 min", "sub": f"spot {spot:,.1f} • 25/25 strikes"},
-        {"type": "SELL", "range": f"{center_price+35:,}–{center_price+40:,}", "lots": "129 lots • 2.2x usual • waiting 4 min", "sub": f"spot {spot:,.1f} • 25/25 strikes"},
-        {"type": "BUY",  "range": f"{center_price-10:,}–{center_price-5:,}", "lots": "264 lots • 4.6x usual • waiting 11 min", "sub": f"spot {spot:,.1f} • 25/25 strikes"},
-        {"type": "SELL", "range": f"{center_price+65:,}–{center_price+70:,}", "lots": "118 lots • 2.0x usual • waiting 11 min", "sub": f"spot {spot:,.1f} • 25/25 strikes"},
-        {"type": "SELL", "range": f"{center_price-25:,}–{center_price-20:,}", "lots": "167 lots • 2.9x usual • waiting 18 min", "sub": f"spot {spot:,.1f} • 25/25 strikes"}
-    ]
-
-    return {
-        "spot": spot,
-        "future": future_price,
-        "center_price": center_price,
-        "open_buy_order": {"strike": f"{open_buy_strike:,}", "pts": "-13.3 pts", "lots": "247 lots"},
-        "open_sell_order": {"strike": f"{open_sell_strike:,}", "pts": "+6.7 pts", "lots": "204 lots"},
-        "levels": levels,
-        "big_orders": big_orders,
-        "depth_20pts": "106% of usual",
-        "spread": "3.20 pts • usual 2.70",
-        "buyers_pct": 39,
-        "sellers_pct": 61,
-        "updated_time": get_current_ist_time().strftime("%I:%M:%S %p")
-    }
-
-@app.get("/api/oi/quantum-stream")
-def get_quantum_stream():
-    calls = [
-        {"strike": 23250, "ltp": 33.75, "oi_str": "37.58L", "type_tag": "OTM", "is_key": False},
-        {"strike": 23200, "ltp": 46.00, "oi_str": "75.08L", "type_tag": "OTM", "is_key": True},
-        {"strike": 23150, "ltp": 61.75, "oi_str": "35.47L", "type_tag": "OTM", "is_key": False},
-        {"strike": 23100, "ltp": 81.00, "oi_str": "45.26L", "type_tag": "OTM", "is_key": False},
-        {"strike": 23000, "ltp": 129.90, "oi_str": "71.45L", "type_tag": "ITM", "is_key": False},
-        {"strike": 22950, "ltp": 160.45, "oi_str": "12.75L", "type_tag": "ITM", "is_key": False},
-        {"strike": 23050, "ltp": 103.90, "oi_str": "33.65L", "type_tag": "ATM", "is_key": False}
-    ]
-    puts = [
-        {"strike": 23050, "ltp": 127.30, "oi_str": "41.65L", "type_tag": "ATM", "is_key": False},
-        {"strike": 23100, "ltp": 154.60, "oi_str": "27.25L", "type_tag": "ITM", "is_key": False},
-        {"strike": 23150, "ltp": 185.50, "oi_str": "5.19L", "type_tag": "ITM", "is_key": False},
-        {"strike": 23000, "ltp": 104.30, "oi_str": "91.17L", "type_tag": "OTM", "is_key": True},
-        {"strike": 22950, "ltp": 84.40, "oi_str": "42.4L", "type_tag": "OTM", "is_key": False},
-        {"strike": 22900, "ltp": 67.70, "oi_str": "89.38L", "type_tag": "OTM", "is_key": False},
-        {"strike": 22850, "ltp": 54.05, "oi_str": "48.8L", "type_tag": "OTM", "is_key": False}
-    ]
-    return {
-        "spot": 23053.1,
-        "atm": 23050,
-        "calls": calls,
-        "puts": puts,
-        "main_res": {"strike": 23200, "oi_str": "75.08L"},
-        "main_sup": {"strike": 23000, "oi_str": "91.17L"},
-        "range_str": "23000 - 23200",
-        "action": "બ્રેકઆઉટની રાહ જુઓ (23200 ઉપર કે 23000 નીચે)",
-        "news": "લાઈવ સમાચાર: નિફ્ટી ₹23053.1 | PCR 1.21 (બુલ્સ મજબૂત છે) | India VIX 14.5."
-    }
-
-@app.get("/api/fno/buildups")
-def get_fno_buildups():
-    m = get_market_data()
-    return {
-        "spot": f"{m['spot']:,.2f}",
-        "market_mood": "Trending down",
-        "advancing": "388 / 1977",
-        "india_vix": m["india_vix"],
-        "gap_prediction": "Gap-down open likely (39 pts down, 45% confidence)",
-        "buildups": FNO_BUILDUPS
-    }
-
-# ==================== PAGE 1: PRO TERMINAL (3 CHARTS TOGETHER + OPTION CHAIN) ====================
+# ==================== 6. SINGLE CLEAN PAGE: 3 CHARTS + OPTION CHAIN + 47-70 DASHBOARD ====================
 TERMINAL_HTML = r"""<!DOCTYPE html>
-<html>
+<html lang="gu">
 <head>
-    <title>Hari Master Pro Terminal - 3 Candlestick Charts & Option Chain</title>
+    <title>Hari 47-70 Master Terminal (3 Charts + Option Chain)</title>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
     <style>
-        * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, sans-serif; }
-        body { background: #0c1017; color: #d1d4dc; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+        body { background: #080b11; color: #e2e8f0; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
 
-        .top-navbar { height: 44px; background: #080c13; border-bottom: 1px solid #1a2436; display: flex; align-items: center; justify-content: space-between; padding: 0 14px; z-index: 20; }
-        .brand { font-size: 14px; font-weight: 900; color: #38bdf8; display: flex; align-items: center; gap: 8px; }
-        .spot-badge { font-weight: 900; color: #00ff88; background: #062319; border: 1px solid #00ff88; padding: 3px 10px; border-radius: 4px; font-size: 12.5px; }
-
-        .nav-links a { background: #131d2e; border: 1px solid #2563eb; color: #38bdf8; padding: 4px 10px; border-radius: 4px; font-size: 11px; font-weight: 800; text-decoration: none; margin-left: 6px; }
-        .nav-links a.active { background: #2563eb; color: #fff; }
+        .top-navbar { height: 44px; background: #0b101b; border-bottom: 1px solid #1e293b; display: flex; align-items: center; justify-content: space-between; padding: 0 14px; }
+        .brand { font-size: 14px; font-weight: 900; color: #38bdf8; display: flex; align-items: center; gap: 10px; }
+        .spot-badge { font-weight: 900; color: #00ff88; background: #062319; border: 1px solid #00ff88; padding: 3px 10px; border-radius: 4px; font-size: 13px; }
+        .btn-ctrl { background: #1e293b; color: #fff; border: 1px solid #334155; padding: 4px 10px; border-radius: 4px; font-size: 11px; font-weight: 700; cursor: pointer; }
+        .btn-ctrl:hover { background: #2563eb; border-color: #38bdf8; }
 
         .workspace { flex: 1; display: flex; width: 100%; height: calc(100vh - 44px); }
-        .charts-column { flex: 7; display: flex; flex-direction: column; gap: 2px; background: #141b2b; }
-        .spot-card { flex: 5.5; position: relative; background: #080b11; min-height: 250px; }
-        .opt-row { flex: 4.5; display: flex; gap: 2px; background: #141b2b; min-height: 200px; }
-        .opt-card { flex: 1; position: relative; background: #080b11; min-height: 100%; }
-        .chart-container-box { width: 100%; height: 100%; position: absolute; top: 0; left: 0; }
+        
+        .charts-column { flex: 7; display: flex; flex-direction: column; gap: 2px; background: #1e293b; }
+        .spot-card { flex: 5.2; position: relative; background: #080b11; min-height: 240px; }
+        .opt-row { flex: 4.8; display: flex; gap: 2px; background: #1e293b; min-height: 210px; }
+        .opt-card { flex: 1; position: relative; background: #080b11; }
+        .chart-box { width: 100%; height: 100%; position: absolute; top: 0; left: 0; }
+        
+        .chart-lbl { position: absolute; top: 6px; left: 10px; font-size: 11.5px; font-weight: 800; z-index: 10; pointer-events: none; background: rgba(11,16,27,0.88); padding: 3px 8px; border-radius: 4px; border: 1px solid #1e293b; }
 
-        .chain-panel { flex: 3; background: #0e131f; border-left: 1px solid #1a2234; display: flex; flex-direction: column; overflow: hidden; }
+        .right-panel { flex: 3; min-width: 360px; background: #0d131f; border-left: 1px solid #1e293b; display: flex; flex-direction: column; overflow: hidden; }
+        
+        .dash-47-70 { padding: 8px; background: #111827; border-bottom: 1px solid #1e293b; }
+        .dash-title { font-size: 11px; font-weight: 900; color: #fbbf24; margin-bottom: 5px; display: flex; justify-content: space-between; }
+        .mini-tbl { width: 100%; border-collapse: collapse; font-size: 11px; text-align: center; }
+        .mini-tbl th { background: #1e293b; color: #94a3b8; padding: 4px; font-size: 10px; }
+        .mini-tbl td { padding: 5px 3px; border-bottom: 1px solid #1f2937; font-weight: 700; }
+
+        .chain-header { padding: 6px 10px; background: #161e2e; font-size: 11px; font-weight: 800; color: #38bdf8; display: flex; justify-content: space-between; border-bottom: 1px solid #1e293b; }
         .chain-scroll { flex: 1; overflow-y: auto; }
-        table { width: 100%; border-collapse: collapse; font-size: 11.5px; text-align: center; }
-        th { background: #161e2e; padding: 7px 4px; color: #94a3b8; position: sticky; top: 0; z-index: 2; border-bottom: 1px solid #1a2234; }
-        td { padding: 6px 2px; border-bottom: 1px solid #141b2b; cursor: pointer; }
-        .atm-row { background: rgba(56, 189, 248, 0.15) !important; font-weight: bold; border-left: 2px solid #38bdf8; }
+        .chain-tbl { width: 100%; border-collapse: collapse; font-size: 11.5px; text-align: center; }
+        .chain-tbl th { background: #0f172a; padding: 6px 2px; color: #94a3b8; position: sticky; top: 0; z-index: 2; border-bottom: 1px solid #1e293b; }
+        .chain-tbl td { padding: 5px 2px; border-bottom: 1px solid #141b2b; cursor: pointer; }
+        .chain-tbl tr:hover { background: rgba(56, 189, 248, 0.12); }
+        .atm-row { background: rgba(56, 189, 248, 0.16) !important; font-weight: 900; border-left: 3px solid #38bdf8; }
+        .in-range-badge { background: rgba(0, 230, 118, 0.15); border-radius: 3px; padding: 1px 4px; }
 
-        .lbl { position: absolute; top: 6px; left: 10px; font-size: 11px; font-weight: 700; z-index: 10; pointer-events: none; background: rgba(8,11,17,0.85); padding: 2px 8px; border-radius: 3px; border: 1px solid #1a2234; }
+        .alert-box { height: 145px; background: #090d16; border-top: 1px solid #1e293b; padding: 6px 10px; overflow-y: auto; font-size: 11px; }
+        .alert-item { padding: 4px 6px; margin-bottom: 4px; border-radius: 4px; background: #131c2e; border-left: 3px solid #38bdf8; line-height: 1.35; white-space: pre-line; }
     </style>
 </head>
 <body>
     <div class="top-navbar">
-        <div class="brand">📈 3 CHARTS + OPTION CHAIN (PAGE 1)</div>
-        <div class="spot-badge" id="spotBadge">NIFTY 50: 24,890.50</div>
-        <div class="nav-links">
-            <a href="/" class="active">📈 3 CHARTS</a>
-            <a href="/oi-analytics">⚡ OI RADAR (PAGE 2)</a>
-            <a href="/fno-activity">📊 F&O ACTIVITY (PAGE 3)</a>
-            <a href="/order-book">🛡️ ORDER BOOK (PAGE 4)</a>
+        <div class="brand">
+            <span>⚡ HARI 47-70 MASTER TERMINAL</span>
+            <span class="spot-badge" id="spotBadge">NIFTY 50: --</span>
+            <span style="font-size:11px; color:#94a3b8;" id="expBadge">EXP: --</span>
+        </div>
+        <div style="display:flex; gap:6px; align-items:center;">
+            <select id="tfSelect" class="btn-ctrl" onchange="fetchTerminal(true)">
+                <option value="1m">1m</option>
+                <option value="3m">3m</option>
+                <option value="5m" selected>5m</option>
+                <option value="15m">15m</option>
+            </select>
+            <button class="btn-ctrl" onclick="autoSelectATM()">🎯 Auto ATM (47-350)</button>
+            <button class="btn-ctrl" style="border-color:#00e676; color:#86efac;" onclick="testTelegram()">📲 Test Telegram</button>
+            <button class="btn-ctrl" style="border-color:#ef4444; color:#fca5a5;" onclick="resetLock()">🔓 Unlock</button>
         </div>
     </div>
 
     <div class="workspace">
         <div class="charts-column">
-            <!-- 1. SPOT CANDLESTICK CHART -->
             <div class="spot-card">
-                <div class="lbl" style="color:#38bdf8;">NIFTY 50 SPOT (5M) • LIVE CHART</div>
-                <div id="chart_spot" class="chart-container-box"></div>
+                <div class="chart-lbl" id="lbl_spot" style="color:#38bdf8;">NIFTY 50 SPOT • 47/70 LEVELS + 9 EMA</div>
+                <div id="chart_spot" class="chart-box"></div>
             </div>
-            <!-- 2 & 3. SELECTED CE AND PE CANDLESTICK CHARTS (3 CHARTS TOGETHER) -->
             <div class="opt-row">
                 <div class="opt-card">
-                    <div class="lbl" id="lbl_ce" style="color:#00ff88;">CALL (CE) STRIKE CHART</div>
-                    <div id="chart_ce" class="chart-container-box"></div>
+                    <div class="chart-lbl" id="lbl_ce" style="color:#00ff88;">CALL (CE) CHART</div>
+                    <div id="chart_ce" class="chart-box"></div>
                 </div>
                 <div class="opt-card">
-                    <div class="lbl" id="lbl_pe" style="color:#ff2255;">PUT (PE) STRIKE CHART</div>
-                    <div id="chart_pe" class="chart-container-box"></div>
+                    <div class="chart-lbl" id="lbl_pe" style="color:#ff3d71;">PUT (PE) CHART</div>
+                    <div id="chart_pe" class="chart-box"></div>
                 </div>
             </div>
         </div>
 
-        <div class="chain-panel">
-            <div style="padding:8px 10px; background:#111726; font-size:11.5px; font-weight:bold; border-bottom:1px solid #1a2234;">
-                OPTION CHAIN (Click strike to chart)
+        <div class="right-panel">
+            <div class="dash-47-70">
+                <div class="dash-title">
+                    <span>📊 47-70 LIVE RADAR (47–350 RANGE)</span>
+                    <span id="hitCountBadge" style="color:#00e676;">HIT: 0</span>
+                </div>
+                <table class="mini-tbl">
+                    <thead>
+                        <tr>
+                            <th>INSTRUMENT</th>
+                            <th>47 (SL)</th>
+                            <th>70 (BUY)</th>
+                            <th>TARGET</th>
+                            <th>STATUS</th>
+                        </tr>
+                    </thead>
+                    <tbody id="radarBody"></tbody>
+                </table>
+            </div>
+
+            <div class="chain-header">
+                <span>OPTION CHAIN (ગ્રીન = 47–350 રેન્જ)</span>
+                <span style="font-size:10px; color:#94a3b8;">Click Strike to View</span>
             </div>
             <div class="chain-scroll">
-                <table>
+                <table class="chain-tbl">
                     <thead>
                         <tr>
                             <th style="color:#00ff88;">CE OI</th>
                             <th style="color:#00ff88;">CE LTP</th>
                             <th>STRIKE</th>
-                            <th style="color:#ff2255;">PE LTP</th>
-                            <th style="color:#ff2255;">PE OI</th>
+                            <th style="color:#ff3d71;">PE LTP</th>
+                            <th style="color:#ff3d71;">PE OI</th>
                         </tr>
                     </thead>
                     <tbody id="chainBody"></tbody>
                 </table>
+            </div>
+
+            <div class="alert-box">
+                <div style="font-size:10.5px; font-weight:800; color:#38bdf8; margin-bottom:4px;">📲 LIVE MOBILE / TELEGRAM ALERTS LOG:</div>
+                <div id="alertLogList"><div style="color:#64748b;">Waiting for 47-70 signal...</div></div>
             </div>
         </div>
     </div>
@@ -505,7 +566,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
         const tvOpts = {
             autoSize: true,
             layout: { background: { color: '#080b11' }, textColor: '#94a3b8', fontSize: 11 },
-            grid: { vertLines: { color: '#141b2b' }, horzLines: { color: '#141b2b' } },
+            grid: { vertLines: { color: '#131a29' }, horzLines: { color: '#131a29' } },
             rightPriceScale: { borderColor: '#1e293b', visible: true },
             timeScale: { borderColor: '#1e293b', timeVisible: true }
         };
@@ -513,646 +574,150 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
 
         const sChart = LightweightCharts.createChart(document.getElementById('chart_spot'), tvOpts);
         const sSeries = sChart.addCandlestickSeries(cOpts);
+        const sEmaSeries = sChart.addLineSeries({ color: '#fbbf24', lineWidth: 2, title: '9 EMA' });
+
         const ceChart = LightweightCharts.createChart(document.getElementById('chart_ce'), tvOpts);
         const ceSeries = ceChart.addCandlestickSeries(cOpts);
+        const ceEmaSeries = ceChart.addLineSeries({ color: '#38bdf8', lineWidth: 2, title: '9 EMA' });
+
         const peChart = LightweightCharts.createChart(document.getElementById('chart_pe'), tvOpts);
         const peSeries = peChart.addCandlestickSeries(cOpts);
+        const peEmaSeries = peChart.addLineSeries({ color: '#38bdf8', lineWidth: 2, title: '9 EMA' });
 
+        let sLines = [], ceLines = [], peLines = [];
         let selectedCE = 0, selectedPE = 0;
+
+        function updatePriceLines(series, existingLines, levelsList) {
+            existingLines.forEach(l => series.removePriceLine(l));
+            existingLines.length = 0;
+            levelsList.forEach(lvl => {
+                existingLines.push(series.createPriceLine({
+                    price: lvl.price,
+                    color: lvl.color,
+                    lineWidth: lvl.width || 1,
+                    lineStyle: lvl.style || LightweightCharts.LineStyle.Dashed,
+                    axisLabelVisible: true,
+                    title: lvl.title
+                }));
+            });
+        }
+
         function clickStrike(stk) { selectedCE = stk; selectedPE = stk; fetchTerminal(true); }
+        function autoSelectATM() { selectedCE = 0; selectedPE = 0; fetchTerminal(true); }
+
+        async function resetLock() {
+            await fetch('/api/reset_lock', { method: 'POST' });
+            fetchTerminal(false);
+        }
+
+        async function testTelegram() {
+            await fetch('/api/test_telegram');
+            fetchTerminal(false);
+        }
 
         async function fetchTerminal(fit = false) {
             try {
-                let res = await fetch(`/api/market_data?selected_ce_strike=${selectedCE}&selected_pe_strike=${selectedPE}`);
+                const tf = document.getElementById('tfSelect').value;
+                let res = await fetch(`/api/market_data?tf=${tf}&selected_ce_strike=${selectedCE}&selected_pe_strike=${selectedPE}`);
                 let d = await res.json();
-                document.getElementById('spotBadge').innerText = `NIFTY 50: ₹${d.spot.toFixed(2)}`;
 
-                if (d.candles) sSeries.setData(d.candles.map(c => ({ time: c.time + 19800, open: c.open, high: c.high, low: c.low, close: c.close })));
+                document.getElementById('spotBadge').innerText = `NIFTY 50: ₹${d.spot.toFixed(2)}`;
+                document.getElementById('expBadge').innerText = `EXP: ${d.active_expiry}`;
+
+                if (d.candles) {
+                    sSeries.setData(d.candles.map(c => ({ time: c.time + 19800, open: c.open, high: c.high, low: c.low, close: c.close })));
+                    sEmaSeries.setData(d.spot_ema9.map(e => ({ time: e.time + 19800, value: e.value })));
+                    updatePriceLines(sSeries, sLines, [
+                        { price: d.levels.spot_70, color: '#00e676', width: 2, title: '70 (CE BUY)' },
+                        { price: d.levels.spot_47, color: '#ff9800', width: 2, title: '47 (PE SELL)' }
+                    ]);
+                }
+
                 if (d.ce_candles) {
+                    const lastCe = d.ce_candles[d.ce_candles.length - 1].close;
                     ceSeries.setData(d.ce_candles.map(c => ({ time: c.time + 19800, open: c.open, high: c.high, low: c.low, close: c.close })));
-                    document.getElementById('lbl_ce').innerText = `CALL: NIFTY ${d.active_ce} CE (₹${d.ce_candles[d.ce_candles.length-1].close})`;
+                    ceEmaSeries.setData(d.ce_ema9.map(e => ({ time: e.time + 19800, value: e.value })));
+                    document.getElementById('lbl_ce').innerText = `CALL: ${d.active_ce} CE (₹${lastCe}) • ${d.levels.ce.status}`;
+                    updatePriceLines(ceSeries, ceLines, [
+                        { price: d.levels.ce.target, color: '#38bdf8', width: 2, title: 'TGT ' + d.levels.ce.target },
+                        { price: d.levels.ce.lvl_70, color: '#00e676', width: 2, title: '70 ENTRY' },
+                        { price: d.levels.ce.lvl_47, color: '#ff3d71', width: 2, title: '47 SL' }
+                    ]);
                 }
+
                 if (d.pe_candles) {
+                    const lastPe = d.pe_candles[d.pe_candles.length - 1].close;
                     peSeries.setData(d.pe_candles.map(c => ({ time: c.time + 19800, open: c.open, high: c.high, low: c.low, close: c.close })));
-                    document.getElementById('lbl_pe').innerText = `PUT: NIFTY ${d.active_pe} PE (₹${d.pe_candles[d.pe_candles.length-1].close})`;
+                    peEmaSeries.setData(d.pe_ema9.map(e => ({ time: e.time + 19800, value: e.value })));
+                    document.getElementById('lbl_pe').innerText = `PUT: ${d.active_pe} PE (₹${lastPe}) • ${d.levels.pe.status}`;
+                    updatePriceLines(peSeries, peLines, [
+                        { price: d.levels.pe.target, color: '#38bdf8', width: 2, title: 'TGT ' + d.levels.pe.target },
+                        { price: d.levels.pe.lvl_70, color: '#00e676', width: 2, title: '70 ENTRY' },
+                        { price: d.levels.pe.lvl_47, color: '#ff3d71', width: 2, title: '47 SL' }
+                    ]);
                 }
-                if (fit) { sChart.timeScale().fitContent(); ceChart.timeScale().fitContent(); peChart.timeScale().fitContent(); }
+
+                if (fit) {
+                    sChart.timeScale().fitContent();
+                    ceChart.timeScale().fitContent();
+                    peChart.timeScale().fitContent();
+                }
+
+                document.getElementById('radarBody').innerHTML = `
+                    <tr>
+                        <td style="color:#fbbf24;">SPOT</td>
+                        <td style="color:#ff9800;">${d.levels.spot_47}</td>
+                        <td style="color:#00e676;">${d.levels.spot_70}</td>
+                        <td>--</td>
+                        <td style="color:#38bdf8; font-size:10px;">${d.levels.spot_status}</td>
+                    </tr>
+                    <tr>
+                        <td style="color:#00ff88;">${d.active_ce} CE</td>
+                        <td style="color:#ff3d71;">${d.levels.ce.sl}</td>
+                        <td style="color:#00e676;">${d.levels.ce.lvl_70}</td>
+                        <td style="color:#38bdf8;">${d.levels.ce.target}</td>
+                        <td style="color:#fff; font-size:10px;">${d.levels.ce.status}</td>
+                    </tr>
+                    <tr>
+                        <td style="color:#ff3d71;">${d.active_pe} PE</td>
+                        <td style="color:#ff3d71;">${d.levels.pe.sl}</td>
+                        <td style="color:#00e676;">${d.levels.pe.lvl_70}</td>
+                        <td style="color:#38bdf8;">${d.levels.pe.target}</td>
+                        <td style="color:#fff; font-size:10px;">${d.levels.pe.status}</td>
+                    </tr>
+                `;
 
                 let html = '';
                 d.chain.forEach(r => {
                     let cls = r.is_atm ? 'atm-row' : '';
+                    let ceCls = r.in_47_350_ce ? 'in-range-badge' : '';
+                    let peCls = r.in_47_350_pe ? 'in-range-badge' : '';
                     html += `<tr class="${cls}" onclick="clickStrike(${r.strike})">
-                        <td style="color:#00ff88; font-weight:700;">${r.oi_ce_str}</td>
-                        <td style="color:#38bdf8; font-weight:800;">₹${r.ltp_ce.toFixed(2)}</td>
-                        <td style="background:#161e2e; color:#fff; font-weight:bold;">${r.strike}</td>
-                        <td style="color:#ff2255; font-weight:800;">₹${r.ltp_pe.toFixed(2)}</td>
-                        <td style="color:#ff2255; font-weight:700;">${r.oi_pe_str}</td>
+                        <td style="color:#94a3b8;">${r.oi_ce_str}</td>
+                        <td style="color:#00ff88; font-weight:800;"><span class="${ceCls}">₹${r.ltp_ce.toFixed(1)}</span></td>
+                        <td style="background:#161e2e; color:#fff; font-weight:900;">${r.strike}</td>
+                        <td style="color:#ff3d71; font-weight:800;"><span class="${peCls}">₹${r.ltp_pe.toFixed(1)}</span></td>
+                        <td style="color:#94a3b8;">${r.oi_pe_str}</td>
                     </tr>`;
                 });
                 document.getElementById('chainBody').innerHTML = html;
-            } catch(e) {}
+
+                document.getElementById('hitCountBadge').innerText = `HIT: ${d.hit_history.length}`;
+                if (d.alert_logs && d.alert_logs.length > 0) {
+                    document.getElementById('alertLogList').innerHTML = d.alert_logs.map(a =>
+                        `<div class="alert-item"><b style="color:#fbbf24;">[${a.time}]</b> ${a.msg}</div>`
+                    ).join('');
+                }
+            } catch (e) {}
         }
-        window.addEventListener('resize', () => {
-            sChart.resize(document.getElementById('chart_spot').clientWidth, document.getElementById('chart_spot').clientHeight);
-        });
+
         fetchTerminal(true);
-        setInterval(fetchTerminal, 4000);
+        setInterval(() => fetchTerminal(false), 3000);
     </script>
 </body>
 </html>
 """
 
-# ==================== PAGE 2: EXACT QUANTUM OI MATRIX (MATCHING SCREENSHOT 1 PHOTO) ====================
-OI_DASHBOARD_HTML = r"""<!DOCTYPE html>
-<html lang="gu">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Hari Master Quantum OI Radar</title>
-    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Gujarati:wght@600;700;800;900&display=swap" rel="stylesheet">
-    <style>
-        :root {
-            --bg-deep: #05070a; --green-glow: #00ff88; --red-glow: #ff2255;
-            --cyan-glow: #00f0ff; --border: #142033;
-        }
-        * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Noto Sans Gujarati', monospace, sans-serif; }
-        body { background: var(--bg-deep); color: #fff; min-height: 100vh; display: flex; flex-direction: column; overflow-x: hidden; }
-
-        .cyber-header { height: 40px; background: #080d16; border-bottom: 1.5px solid var(--border); display: flex; align-items: center; justify-content: space-between; padding: 0 14px; }
-        .header-title { font-size: 13.5px; font-weight: 900; color: var(--cyan-glow); display: flex; align-items: center; gap: 6px; }
-
-        .top-status-pills { display: flex; align-items: center; gap: 8px; }
-        .pill-res { background: rgba(255, 34, 85, 0.2); border: 1px solid #ff2255; color: #ff2255; font-size: 11px; font-weight: 800; padding: 2px 8px; border-radius: 4px; }
-        .pill-sup { background: rgba(0, 255, 136, 0.2); border: 1px solid #00ff88; color: #00ff88; font-size: 11px; font-weight: 800; padding: 2px 8px; border-radius: 4px; }
-        .nav-links a { background: #131d2e; border: 1px solid #2563eb; color: #38bdf8; padding: 3px 8px; border-radius: 4px; font-size: 10.5px; font-weight: bold; text-decoration: none; margin-left: 4px; }
-
-        .sub-status-strip { height: 36px; background: #070b12; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; padding: 0 14px; font-size: 12px; font-weight: 800; }
-
-        .stream-workspace { flex: 1; display: flex; width: 100%; min-height: calc(100vh - 110px); position: relative; }
-        .matrix-canvas-box { flex: 1; position: relative; background: #040609; }
-        #streamCanvas { width: 100%; height: 100%; display: block; }
-
-        .strike-nodes-col { width: 440px; background: #080d16; border-left: 1.5px solid var(--border); display: flex; flex-direction: column; justify-content: space-between; padding: 6px 10px; }
-        .strike-node-card {
-            background: #0d1522; border: 1.2px solid #1f2f45; border-radius: 4px;
-            padding: 5px 8px; display: flex; justify-content: space-between; align-items: center;
-            font-size: 12.5px; font-weight: 700; height: 26px; margin: 1px 0;
-        }
-        .strike-node-card.key-res-border { border: 1.5px solid #ff2255; background: rgba(255, 34, 85, 0.12); }
-        .strike-node-card.key-sup-border { border: 1.5px solid #00ff88; background: rgba(0, 255, 136, 0.12); }
-
-        .tag-atm { background: #38bdf8; color: #000; font-size: 9px; padding: 1px 4px; border-radius: 2px; font-weight: 900; }
-        .tag-otm { background: #1e293b; color: #94a3b8; font-size: 9px; padding: 1px 4px; border-radius: 2px; font-weight: 800; }
-        .tag-itm { background: #7c3aed; color: #fff; font-size: 9px; padding: 1px 4px; border-radius: 2px; font-weight: 800; }
-
-        .spot-axis-divider {
-            height: 28px; background: #ffffff; border-radius: 4px; color: #000;
-            display: flex; align-items: center; justify-content: space-between;
-            padding: 0 10px; font-weight: 900; font-size: 13px; margin: 3px 0;
-        }
-
-        .bottom-ticker-strip { height: 30px; background: #070a12; border-top: 1px solid var(--border); display: flex; align-items: center; padding: 0 12px; gap: 8px; font-size: 11.5px; }
-    </style>
-</head>
-<body>
-    <div class="cyber-header">
-        <div class="header-title">⚡ HARI MASTER QUANTUM OI RADAR (PAGE 2)</div>
-        <div class="top-status-pills">
-            <div class="pill-res" id="topResBadge">RES: 23200 (75.08L)</div>
-            <div class="pill-sup" id="topSupBadge">SUP: 23000 (91.17L)</div>
-            <span style="font-size:10px; color:#94a3b8;">EXP: 10NOV2026 | SYNC: 03:44:01 PM</span>
-            <div class="nav-links">
-                <a href="/">📈 3 CHARTS</a>
-                <a href="/fno-activity">📊 F&O ACTIVITY</a>
-                <a href="/order-book">🛡️ ORDER BOOK</a>
-            </div>
-        </div>
-    </div>
-
-    <div class="sub-status-strip">
-        <div style="color:#fbbf24;">⚡ સાઇડવેઝ રેન્જ: <b id="dispRange">23000 - 23200</b></div>
-        <div style="color:#38bdf8;">એક્શન: <b id="dispAction">બ્રેકઆઉટની રાહ જુઓ (23200 ઉપર કે 23000 નીચે)</b></div>
-    </div>
-
-    <div class="stream-workspace">
-        <div class="matrix-canvas-box" id="canvasContainer"><canvas id="streamCanvas"></canvas></div>
-        
-        <div class="strike-nodes-col">
-            <div style="color:var(--green-glow); font-size:11px; font-weight:bold;">▲ CALL RESISTANCE (CE)</div>
-            <div id="callStrikesBox"></div>
-            
-            <div class="spot-axis-divider">
-                <span>SPOT AXIS</span>
-                <span id="spotCenterVal">₹ 23,053.1</span>
-            </div>
-
-            <div style="color:var(--red-glow); font-size:11px; font-weight:bold;">▼ PUT SUPPORT (PE)</div>
-            <div id="putStrikesBox"></div>
-        </div>
-    </div>
-
-    <div class="bottom-ticker-strip">
-        <span style="background:#ef4444; color:#fff; font-size:9px; padding:2px 5px; border-radius:3px; font-weight:bold;">LIVE VIX & NEWS</span>
-        <span id="dispNewsTicker" style="color:#e2e8f0;">લાઈવ સમાચાર: નિફ્ટી ₹23053.1 | PCR 1.21 (બુલ્સ મજબૂત છે) | India VIX 14.5.</span>
-    </div>
-
-    <script>
-        const canvas = document.getElementById('streamCanvas');
-        const container = document.getElementById('canvasContainer');
-        const ctx = canvas.getContext('2d');
-
-        function resize() { canvas.width = container.clientWidth; canvas.height = container.clientHeight; }
-        window.addEventListener('resize', resize);
-
-        function drawCurvesWithPhotoBadges() {
-            ctx.clearRect(0, 0, canvas.width, canvas.height);
-            let startX = 0, startY = canvas.height / 2, endX = canvas.width;
-
-            const ceBadges = [
-                { text: "23250 CE: +3.4L", col: "#00ff88" },
-                { text: "23200 CE: +6.29L", col: "#00ff88" },
-                { text: "23150 CE: -10.72L", col: "#ff2255" },
-                { text: "23100 CE: +6.45L", col: "#00ff88" },
-                { text: "23000 CE: +0.0L", col: "#00f0ff" },
-                { text: "22950 CE: +0.0L", col: "#00f0ff" },
-                { text: "23050 CE: +0.0L", col: "#00f0ff" }
-            ];
-
-            for (let i = 0; i < 7; i++) {
-                let targetY = (canvas.height / 2) - 24 - (i * 24);
-                ctx.beginPath();
-                ctx.strokeStyle = (i === 1) ? "#ff2255" : (i % 2 === 0 ? "rgba(0, 255, 136, 0.75)" : "rgba(0, 240, 255, 0.65)");
-                ctx.lineWidth = (i === 1) ? 2 : 1.4;
-                ctx.moveTo(startX, startY);
-                ctx.bezierCurveTo(canvas.width * 0.45, startY - 10, canvas.width * 0.72, targetY, endX, targetY);
-                ctx.stroke();
-
-                ctx.fillStyle = "#ffffff";
-                ctx.beginPath();
-                ctx.arc(canvas.width * 0.32, (startY + targetY)/2 - 5, 2.5, 0, Math.PI*2);
-                ctx.fill();
-
-                let b = ceBadges[i];
-                let midX = canvas.width * 0.52;
-                let midY = (startY + targetY) / 2 - 3;
-                ctx.fillStyle = "#0d1522";
-                ctx.fillRect(midX - 38, midY - 8, 76, 16);
-                ctx.strokeStyle = b.col;
-                ctx.lineWidth = 1;
-                ctx.strokeRect(midX - 38, midY - 8, 76, 16);
-                ctx.fillStyle = "#ffffff";
-                ctx.font = "bold 9.5px monospace";
-                ctx.textAlign = "center";
-                ctx.fillText(b.text, midX, midY + 4);
-            }
-
-            const peBadges = [
-                { text: "23050 PE: +0.0L", col: "#00f0ff" },
-                { text: "23100 PE: +0.0L", col: "#00f0ff" },
-                { text: "23150 PE: +0.0L", col: "#00f0ff" },
-                { text: "23000 PE: +0.0L", col: "#00ff88" },
-                { text: "22950 PE: +0.0L", col: "#00f0ff" },
-                { text: "22900 PE: +0.0L", col: "#00f0ff" },
-                { text: "22850 PE: +0.0L", col: "#00f0ff" }
-            ];
-
-            for (let i = 0; i < 7; i++) {
-                let targetY = (canvas.height / 2) + 24 + (i * 24);
-                ctx.beginPath();
-                ctx.strokeStyle = (i === 3) ? "#00ff88" : (i % 2 === 0 ? "rgba(255, 34, 85, 0.75)" : "rgba(0, 240, 255, 0.65)");
-                ctx.lineWidth = (i === 3) ? 2 : 1.4;
-                ctx.moveTo(startX, startY);
-                ctx.bezierCurveTo(canvas.width * 0.45, startY + 10, canvas.width * 0.72, targetY, endX, targetY);
-                ctx.stroke();
-
-                ctx.fillStyle = "#ffffff";
-                ctx.beginPath();
-                ctx.arc(canvas.width * 0.32, (startY + targetY)/2 + 5, 2.5, 0, Math.PI*2);
-                ctx.fill();
-
-                let b = peBadges[i];
-                let midX = canvas.width * 0.52;
-                let midY = (startY + targetY) / 2 + 3;
-                ctx.fillStyle = "#0d1522";
-                ctx.fillRect(midX - 38, midY - 8, 76, 16);
-                ctx.strokeStyle = b.col;
-                ctx.lineWidth = 1;
-                ctx.strokeRect(midX - 38, midY - 8, 76, 16);
-                ctx.fillStyle = "#ffffff";
-                ctx.font = "bold 9.5px monospace";
-                ctx.textAlign = "center";
-                ctx.fillText(b.text, midX, midY + 4);
-            }
-
-            requestAnimationFrame(drawCurvesWithPhotoBadges);
-        }
-
-        async function fetchRadar() {
-            try {
-                let res = await fetch('/api/oi/quantum-stream');
-                let d = await res.json();
-
-                document.getElementById('spotCenterVal').innerText = `₹ ${d.spot.toFixed(1)}`;
-                document.getElementById('topResBadge').innerText = `RES: ${d.main_res.strike} (${d.main_res.oi_str})`;
-                document.getElementById('topSupBadge').innerText = `SUP: ${d.main_sup.strike} (${d.main_sup.oi_str})`;
-                document.getElementById('dispRange').innerText = d.range_str;
-                document.getElementById('dispAction').innerText = d.action;
-                document.getElementById('dispNewsTicker').innerText = d.news;
-
-                let cHtml = '';
-                d.calls.forEach(c => {
-                    let kCls = c.is_key ? 'key-res-border' : '';
-                    let tagClass = c.type_tag === 'ATM' ? 'tag-atm' : (c.type_tag === 'ITM' ? 'tag-itm' : 'tag-otm');
-                    cHtml += `
-                    <div class="strike-node-card ${kCls}">
-                        <span><b>${c.strike} CE</b> <span class="${tagClass}">${c.type_tag}</span> <small style="color:#38bdf8;">(₹${c.ltp.toFixed(2)})</small> <small style="color:#94a3b8;">(${c.oi_str})</small></span>
-                        <span style="color:#94a3b8; font-size:11px;">0.0L</span>
-                    </div>`;
-                });
-                document.getElementById('callStrikesBox').innerHTML = cHtml;
-
-                let pHtml = '';
-                d.puts.forEach(p => {
-                    let kCls = p.is_key ? 'key-sup-border' : '';
-                    let tagClass = p.type_tag === 'ATM' ? 'tag-atm' : (p.type_tag === 'ITM' ? 'tag-itm' : 'tag-otm');
-                    pHtml += `
-                    <div class="strike-node-card ${kCls}">
-                        <span><b>${p.strike} PE</b> <span class="${tagClass}">${p.type_tag}</span> <small style="color:#ff3d71;">(₹${p.ltp.toFixed(2)})</small> <small style="color:#94a3b8;">(${p.oi_str})</small></span>
-                        <span style="color:${p.is_key?'#00ff88':'#94a3b8'}; font-size:11px; font-weight:bold;">0.0L</span>
-                    </div>`;
-                });
-                document.getElementById('putStrikesBox').innerHTML = pHtml;
-
-            } catch(e) {}
-        }
-        resize();
-        drawCurvesWithPhotoBadges();
-        fetchRadar();
-        setInterval(fetchRadar, 4000);
-    </script>
-</body>
-</html>
-"""
-
-# ==================== PAGE 3: F&O ACTIVITY & MODAL CHART (MATCHING VIDEO 2) ====================
-FNO_ACTIVITY_HTML = r"""<!DOCTYPE html>
-<html lang="gu">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>F&O Activity - The Trade Cartel (Page 3)</title>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
-    <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
-    <style>
-        :root {
-            --bg-deep: #090d16; --panel-bg: #111726; --card-bg: #162033;
-            --green: #00e676; --red: #ff3d71; --blue: #38bdf8; --orange: #fb923c;
-            --border: #1e293b; --text-dim: #94a3b8;
-        }
-        * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Inter', sans-serif; }
-        body { background: var(--bg-deep); color: #fff; min-height: 100vh; display: flex; flex-direction: column; overflow-x: hidden; }
-
-        .navbar { height: 48px; background: #070a12; border-bottom: 1.5px solid var(--border); display: flex; align-items: center; justify-content: space-between; padding: 0 16px; }
-        .nav-brand { font-size: 14px; font-weight: 900; color: #fff; display: flex; align-items: center; gap: 8px; }
-        .nav-links a { background: #131d2e; border: 1px solid var(--border); color: #38bdf8; padding: 4px 10px; border-radius: 4px; font-size: 11px; text-decoration: none; font-weight: 800; margin-left: 6px; }
-
-        .dashboard-strip { padding: 12px 16px; background: #0c121e; border-bottom: 1px solid var(--border); }
-        .dash-cards-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 8px; }
-        .d-box { background: var(--panel-bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; }
-        .d-title { font-size: 11px; color: var(--text-dim); font-weight: 700; }
-        .d-val { font-size: 18px; font-weight: 900; margin-top: 2px; }
-
-        .fno-workspace { padding: 14px 16px; flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-        .buildup-card { background: var(--panel-bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
-        .b-header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 8px; }
-        .stock-item-row { display: flex; align-items: center; justify-content: space-between; padding: 8px; border-bottom: 1px solid rgba(255,255,255,0.05); cursor: pointer; border-radius: 4px; }
-        .stock-item-row:hover { background: rgba(56, 189, 248, 0.1); }
-
-        .stock-modal-backdrop { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(0,0,0,0.85); display: none; justify-content: center; align-items: center; z-index: 1000; }
-        .stock-modal-card { background: #0f1624; border: 1.5px solid #38bdf8; border-radius: 12px; width: 900px; max-width: 95%; max-height: 90vh; overflow-y: auto; padding: 18px; }
-    </style>
-</head>
-<body>
-    <div class="navbar">
-        <div class="nav-brand"><span>🛡️</span> The Trade Cartel: F&O Activity (Click stock for Chart)</div>
-        <div class="nav-links">
-            <a href="/">📈 3 CHARTS</a>
-            <a href="/oi-analytics">⚡ OI RADAR</a>
-            <a href="/order-book">🛡️ ORDER BOOK</a>
-        </div>
-    </div>
-    <div class="dashboard-strip">
-        <div class="dash-cards-grid">
-            <div class="d-box"><div class="d-title">NIFTY 50</div><div class="d-val" style="color:var(--blue);">24,890.50</div></div>
-            <div class="d-box"><div class="d-title">Market mood</div><div class="d-val" style="color:var(--red);">Trending down</div></div>
-            <div class="d-box"><div class="d-title">Advancing</div><div class="d-val" style="color:#fbbf24;">388 / 1977</div></div>
-            <div class="d-box"><div class="d-title">INDIA VIX</div><div class="d-val" style="color:#c084fc;">14.50</div></div>
-        </div>
-    </div>
-    <div class="fno-workspace">
-        <div class="buildup-card" style="border-top:3px solid var(--green);"><div class="b-header"><b style="color:var(--green);">Long build-up (Fresh Buying)</b></div><div id="boxLong"></div></div>
-        <div class="buildup-card" style="border-top:3px solid var(--red);"><div class="b-header"><b style="color:var(--red);">Short build-up (Fresh Selling)</b></div><div id="boxShort"></div></div>
-        <div class="buildup-card" style="border-top:3px solid var(--blue);"><div class="b-header"><b style="color:var(--blue);">Short covering (Shorts Closing)</b></div><div id="boxCovering"></div></div>
-        <div class="buildup-card" style="border-top:3px solid var(--orange);"><div class="b-header"><b style="color:var(--orange);">Long unwinding (Longs Closing)</b></div><div id="boxUnwinding"></div></div>
-    </div>
-
-    <!-- MODAL WITH REAL-TIME CANDLESTICK CHART ON CLICK -->
-    <div class="stock-modal-backdrop" id="stockModal">
-        <div class="stock-modal-card">
-            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border); padding-bottom:10px;">
-                <div><b style="font-size:18px;" id="mSym">AXISBANK</b><span style="font-size:16px; color:var(--green); margin-left:10px;" id="mPrice">₹1,217.50</span></div>
-                <button onclick="document.getElementById('stockModal').style.display='none'" style="background:#ff3d71; color:#fff; border:none; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer;">CLOSE</button>
-            </div>
-            <div id="stockChartContainer" style="width:100%; height:320px; margin-top:14px; background:#070a12; border-radius:6px;"></div>
-        </div>
-    </div>
-
-    <script>
-        let fChart = null, fSeries = null;
-        async function loadFno() {
-            try {
-                let res = await fetch('/api/fno/buildups');
-                let d = await res.json();
-                renderList('boxLong', d.buildups.long_buildup, 'var(--green)');
-                renderList('boxShort', d.buildups.short_buildup, 'var(--red)');
-                renderList('boxCovering', d.buildups.short_covering, 'var(--blue)');
-                renderList('boxUnwinding', d.buildups.long_unwinding, 'var(--orange)');
-            } catch(e) {}
-        }
-        function renderList(id, list, col) {
-            let html = '';
-            list.forEach(s => {
-                html += `<div class="stock-item-row" onclick='openModal(${JSON.stringify(s)})'>
-                    <div><b>${s.symbol}</b><br><small style="color:var(--text-dim);">${s.name}</small></div>
-                    <div style="text-align:right;"><b>₹ ${s.price}</b><br><small style="color:${col}; font-weight:bold;">${s.pchange} • OI ${s.oi}</small></div>
-                </div>`;
-            });
-            document.getElementById(id).innerHTML = html;
-        }
-        function openModal(s) {
-            document.getElementById('mSym').innerText = s.symbol;
-            document.getElementById('mPrice').innerText = '₹ ' + s.price + ' (' + s.pchange + ')';
-            document.getElementById('stockModal').style.display = 'flex';
-            setTimeout(() => {
-                const c = document.getElementById('stockChartContainer');
-                c.innerHTML = '';
-                fChart = LightweightCharts.createChart(c, { autoSize: true, layout: { background: { color: '#070a12' }, textColor: '#94a3b8' }, timeScale: { timeVisible: true } });
-                fSeries = fChart.addCandlestickSeries({ upColor: '#00e676', downColor: '#ff3d71' });
-                let p = parseFloat(s.price.replace(',', '')) || 1200;
-                let base = Math.floor(Date.now() / 1000) - 3600 * 4;
-                let candles = [];
-                for (let i = 0; i < 40; i++) {
-                    let o = p;
-                    let h = o + 5;
-                    let l = o - 4;
-                    let cl = o + (i % 2 === 0 ? 3 : -2);
-                    candles.push({ time: base + (i * 300), open: o, high: h, low: l, close: cl });
-                    p = cl;
-                }
-                fSeries.setData(candles);
-            }, 100);
-        }
-        loadFno();
-    </script>
-</body>
-</html>
-"""
-
-# ==================== PAGE 4: TWIQ.PRO LIVE ORDER BOOK LADDER + CHART (EXACT VIDEO 1) ====================
-ORDERBOOK_LADDER_HTML = r"""<!DOCTYPE html>
-<html lang="gu">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Available on twiq.pro (Video 1 Setup)</title>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
-    <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
-    <style>
-        :root {
-            --bg-color: #07090e; --panel-bg: #0c1017; --card-bg: #121824;
-            --green: #00e676; --red: #ff3d71; --orange: #e65100; --border: #162030; --text-dim: #94a3b8;
-        }
-        * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Inter', sans-serif; }
-        body { background: var(--bg-color); color: #fff; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
-
-        .twiq-navbar {
-            height: 42px; background: #070a10; border-bottom: 1.5px solid var(--border);
-            display: flex; align-items: center; justify-content: space-between; padding: 0 14px; z-index: 20;
-        }
-        .twiq-brand { font-size: 13.5px; font-weight: 900; color: #fff; display: flex; align-items: center; gap: 8px; }
-        .pill-badge { background: #1e293b; color: #38bdf8; font-size: 11px; font-weight: 800; padding: 2px 8px; border-radius: 4px; }
-        .nav-links a { background: #131d2e; border: 1px solid #2563eb; color: #38bdf8; padding: 3px 8px; border-radius: 4px; font-size: 10.5px; font-weight: bold; text-decoration: none; margin-left: 4px; }
-
-        .twiq-workspace { flex: 1; display: flex; width: 100%; height: calc(100vh - 42px); overflow: hidden; }
-
-        /* COLUMN 1: CANDLESTICK CHART (LEFT) */
-        .col-chart { flex: 4.8; position: relative; height: 100%; background: #07090e; border-right: 1.5px solid var(--border); }
-        #canvasFuturesChart { width: 100%; height: 100%; }
-
-        /* COLUMN 2: 5-POINT ORDER BOOK LADDER (CENTER) */
-        .col-ladder { flex: 3.2; display: flex; flex-direction: column; background: #0a0e16; border-right: 1.5px solid var(--border); overflow: hidden; }
-        .ladder-top-summary { padding: 8px 10px; border-bottom: 1px solid var(--border); display: flex; gap: 8px; }
-        .sum-box-buy { flex: 1; background: rgba(0, 230, 118, 0.08); border: 1px solid rgba(0, 230, 118, 0.3); border-radius: 6px; padding: 6px; font-size: 10.5px; }
-        .sum-box-sell { flex: 1; background: rgba(255, 61, 113, 0.08); border: 1px solid rgba(255, 61, 113, 0.3); border-radius: 6px; padding: 6px; font-size: 10.5px; }
-
-        .ladder-header-strip { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; font-size: 11px; font-weight: 900; color: var(--text-dim); border-bottom: 1px solid var(--border); background: #080c14; }
-        .ladder-rows-scroll { flex: 1; overflow-y: auto; padding: 4px 0; }
-        
-        .ladder-row-item { display: flex; align-items: center; height: 23px; font-size: 11.5px; font-weight: 800; }
-        .ladder-row-item.current-price { background: rgba(255, 255, 255, 0.16); border-top: 1px solid rgba(255,255,255,0.4); border-bottom: 1px solid rgba(255,255,255,0.4); }
-        .bid-side { flex: 1; display: flex; justify-content: flex-end; align-items: center; padding-right: 6px; }
-        .bid-bar { background: var(--green); height: 15px; border-radius: 2px 0 0 2px; display: flex; align-items: center; justify-content: flex-end; padding-right: 4px; color: #000; font-size: 10px; font-weight: 900; }
-        .p-axis { width: 70px; text-align: center; color: #e2e8f0; font-family: monospace; font-size: 12px; font-weight: 900; flex-shrink: 0; }
-        .ask-side { flex: 1; display: flex; justify-content: flex-start; align-items: center; padding-left: 6px; }
-        .ask-bar { background: var(--red); height: 15px; border-radius: 0 2px 2px 0; display: flex; align-items: center; padding-left: 4px; color: #fff; font-size: 10px; font-weight: 900; }
-
-        /* COLUMN 3: BIG ORDERS RIGHT NOW + DEPTH (RIGHT) */
-        .col-big-orders { flex: 4; display: flex; flex-direction: column; background: #07090e; padding: 10px 12px; overflow-y: auto; gap: 8px; }
-        .big-order-card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
-        .feed-order-row { padding: 6px 0; border-bottom: 1px dashed rgba(255,255,255,0.06); font-size: 11px; }
-
-        .gauge-track { height: 7px; background: var(--red); border-radius: 4px; overflow: hidden; display: flex; margin-top: 6px; }
-        .gauge-fill-buyers { background: var(--green); height: 100%; width: 39%; }
-    </style>
-</head>
-<body>
-    <div class="twiq-navbar">
-        <div class="twiq-brand">
-            <span>Available on twiq.pro (Video 1 Setup)</span>
-            <span class="pill-badge">Nifty 50</span>
-            <span class="pill-badge" style="color:#00e676;">5m</span>
-            <span class="pill-badge">fx</span>
-        </div>
-        <div class="nav-links">
-            <a href="/">📈 3 CHARTS</a>
-            <a href="/oi-analytics">⚡ OI RADAR</a>
-            <a href="/fno-activity">📊 F&O ACTIVITY</a>
-        </div>
-    </div>
-
-    <div class="twiq-workspace">
-        <!-- 1. LEFT CANDLESTICK CHART -->
-        <div class="col-chart">
-            <div style="position:absolute; top:8px; left:12px; font-size:11.5px; font-weight:bold; color:#38bdf8; z-index:10;">
-                NIFTY FUTURES (5M) • LIVE CHART
-            </div>
-            <div id="canvasFuturesChart"></div>
-        </div>
-
-        <!-- 2. CENTER ORDER BOOK LADDER (LIVE CENTERED ON SPOT) -->
-        <div class="col-ladder">
-            <div style="padding:6px 10px; font-size:12px; font-weight:900; border-bottom:1px solid var(--border);">
-                Order book <small style="color:var(--text-dim); font-size:10px;">• Updated 0s ago</small>
-                <div style="font-size:10px; color:var(--text-dim); font-weight:normal;">Nifty Futures Open Orders</div>
-            </div>
-
-            <div class="ladder-top-summary">
-                <div class="sum-box-buy">
-                    <div style="color:var(--text-dim); font-size:9.5px;">Open Buy orders</div>
-                    <b style="color:var(--green); font-size:13px;" id="dispBuyOrderTop">--</b>
-                    <div style="font-size:9.5px; color:var(--text-dim);" id="dispBuySubTop">-13.3 pts • 247 lots</div>
-                </div>
-                <div class="sum-box-sell">
-                    <div style="color:var(--text-dim); font-size:9.5px;">Open Sell orders</div>
-                    <b style="color:var(--red); font-size:13px;" id="dispSellOrderTop">--</b>
-                    <div style="font-size:9.5px; color:var(--text-dim);" id="dispSellSubTop">+6.7 pts • 204 lots</div>
-                </div>
-            </div>
-
-            <div class="ladder-header-strip">
-                <span>BID LOTS</span>
-                <span>PRICE</span>
-                <span>ASK LOTS</span>
-            </div>
-
-            <div class="ladder-rows-scroll" id="ladderRowsBox"></div>
-
-            <div style="padding:6px 10px; font-size:9.5px; color:var(--text-dim); border-top:1px solid var(--border); background:#080c14;">
-                Colored price: 2x usual 58 lots or more • Spot <b style="color:#00ff88;" id="dispSpotLadder">--</b>
-            </div>
-        </div>
-
-        <!-- 3. RIGHT BIG ORDERS RIGHT NOW + DEPTH STATS -->
-        <div class="col-big-orders">
-            <div class="big-order-card">
-                <div style="font-size:12px; font-weight:900; margin-bottom:6px;">
-                    Big orders right now <small style="color:var(--text-dim); font-size:10px;">• 2x usual 5-point size</small>
-                </div>
-                <div id="bigOrdersFeedBox"></div>
-                <div style="font-size:10.5px; color:#fbbf24; margin-top:8px;">Recently pulled (9 left before price reached them)</div>
-            </div>
-
-            <div class="big-order-card">
-                <div style="display:flex; justify-content:space-between; font-size:11px;">
-                    <span>Depth within 20 pts: <b>106% of usual</b></span>
-                    <span>Spread: <b>3.20 pts</b></span>
-                </div>
-                <div style="display:flex; justify-content:space-between; font-size:11px; margin-top:8px;">
-                    <span style="color:var(--green); font-weight:900;">Buyers 39%</span>
-                    <span style="color:var(--red); font-weight:900;">Sellers 61%</span>
-                </div>
-                <div class="gauge-track">
-                    <div class="gauge-fill-buyers"></div>
-                </div>
-                <div style="font-size:10px; color:var(--text-dim); margin-top:8px; line-height:1.4;">
-                    Netting lots within 20 pts. Orders can be cancelled any time. This is context, not direction.
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <script>
-        const tvChart = LightweightCharts.createChart(document.getElementById('canvasFuturesChart'), {
-            autoSize: true,
-            layout: { background: { color: '#07090e' }, textColor: '#94a3b8', fontSize: 11 },
-            grid: { vertLines: { color: '#141b2b' }, horzLines: { color: '#141b2b' } },
-            rightPriceScale: { borderColor: '#162030', visible: true },
-            timeScale: { borderColor: '#162030', timeVisible: true }
-        });
-        const series = tvChart.addCandlestickSeries({
-            upColor: '#00e676', downColor: '#ff3d71',
-            borderUpColor: '#00e676', borderDownColor: '#ff3d71',
-            wickUpColor: '#00e676', wickDownColor: '#ff3d71'
-        });
-
-        async function fetchTwiqData() {
-            try {
-                let [mRes, lRes] = await Promise.all([fetch('/api/market_data'), fetch('/api/orderbook/twiq')]);
-                let m = await mRes.json();
-                let l = await lRes.json();
-
-                if (m.candles) {
-                    series.setData(m.candles.map(c => ({ time: c.time + 19800, open: c.open, high: c.high, low: c.low, close: c.close })));
-                    tvChart.timeScale().fitContent();
-                }
-
-                document.getElementById('dispSpotLadder').innerText = l.spot.toFixed(1);
-                document.getElementById('dispBuyOrderTop').innerText = l.open_buy_order.strike;
-                document.getElementById('dispBuySubTop').innerText = `${l.open_buy_order.pts} • ${l.open_buy_order.lots}`;
-                document.getElementById('dispSellOrderTop').innerText = l.open_sell_order.strike;
-                document.getElementById('dispSellSubTop').innerText = `${l.open_sell_order.pts} • ${l.open_sell_order.lots}`;
-
-                // Render Live Ladder Rows dynamically centered on spot
-                let lHtml = '';
-                l.levels.forEach(lvl => {
-                    let curCls = lvl.is_current ? 'current-price' : '';
-                    let bidContent = '';
-                    if (lvl.bid) {
-                        let w = Math.min(100, Math.max(12, (lvl.bid / 858) * 100));
-                        bidContent = `<div class="bid-bar" style="width:${w}%;">${lvl.bid}</div>`;
-                    }
-                    let askContent = '';
-                    if (lvl.ask) {
-                        let w = Math.min(100, Math.max(12, (lvl.ask / 201) * 100));
-                        askContent = `<div class="ask-bar" style="width:${w}%;">${lvl.ask}</div>`;
-                    }
-                    lHtml += `
-                    <div class="ladder-row-item ${curCls}">
-                        <div class="bid-side">${bidContent}</div>
-                        <div class="p-axis">${lvl.price.toLocaleString()}</div>
-                        <div class="ask-side">${askContent}</div>
-                    </div>`;
-                });
-                document.getElementById('ladderRowsBox').innerHTML = lHtml;
-
-                // Render Big Orders Feed
-                let bHtml = '';
-                l.big_orders.forEach(o => {
-                    let col = o.type === 'BUY' ? 'var(--green)' : 'var(--red)';
-                    bHtml += `
-                    <div class="feed-order-row">
-                        <div style="font-weight:900;"><span style="color:${col};">Open ${o.type} orders</span> <b>${o.range}</b></div>
-                        <div style="color:#e2e8f0; font-size:10.5px;">${o.lots}</div>
-                        <div style="color:var(--text-dim); font-size:9.5px;">${o.sub}</div>
-                    </div>`;
-                });
-                document.getElementById('bigOrdersFeedBox').innerHTML = bHtml;
-
-            } catch(e) {}
-        }
-        window.addEventListener('resize', () => {
-            tvChart.resize(document.getElementById('canvasFuturesChart').clientWidth, document.getElementById('canvasFuturesChart').clientHeight);
-        });
-        fetchTwiqData();
-        setInterval(fetchTwiqData, 2000);
-    </script>
-</body>
-</html>
-"""
-
-# ==================== CLEAN DISTINCT ROUTE MAPPING (ALL 4 PAGES) ====================
 @app.get("/", response_class=HTMLResponse)
 def page_3charts():
     return TERMINAL_HTML
-
-@app.get("/oi-analytics", response_class=HTMLResponse)
-def page_oi_matrix():
-    return OI_DASHBOARD_HTML
-
-@app.get("/fno-activity", response_class=HTMLResponse)
-def page_fno():
-    return FNO_ACTIVITY_HTML
-
-@app.get("/order-book", response_class=HTMLResponse)
-def page_orderbook():
-    return ORDERBOOK_LADDER_HTML
