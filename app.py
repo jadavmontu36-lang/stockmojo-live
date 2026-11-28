@@ -19,8 +19,8 @@ CLIENT_CODE = "M57744366"
 PIN = "2727"
 TOTP_SECRET = "4ATSCLSVCNINJWWZZHGLMINR6I"
 
-# Telegram Bot Settings (HARI TEAM Bot)
-TELEGRAM_BOT_TOKEN = "9251921704:AAESyHJUQd4iXFNqmsMqqdfcrFGD01mLQhM"
+# Telegram Bot Settings (HARI TEAM Bot - Verified Token)
+TELEGRAM_BOT_TOKEN = "9251921704:AAESyHJUQd4iXFNqmsMqqdfcrFGDO1mLQhM"
 TELEGRAM_CHAT_ID = "457060306"
 
 smartApi = SmartConnect(API_KEY)
@@ -71,7 +71,7 @@ def get_current_ist_time():
     return datetime.datetime.utcnow() + datetime.timedelta(hours=5, minutes=30)
 
 def _send_telegram_sync(text_msg: str):
-    """Uses Python built-in urllib (No external package needed) to send Telegram message."""
+    """Uses Python built-in urllib to send instant Telegram message."""
     try:
         url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
         payload = urllib.parse.urlencode({
