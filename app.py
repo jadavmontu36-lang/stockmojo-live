@@ -19,9 +19,9 @@ CLIENT_CODE = "M57744366"
 PIN = "2727"
 TOTP_SECRET = "4ATSCLSVCNINJWWZZHGLMINR6I"
 
-# Telegram Bot Settings (HARI TEAM Bot - Verified Token)
+# Telegram Bot & Public Channel Settings
 TELEGRAM_BOT_TOKEN = "9251921704:AAESyHJUQd4iXFNqmsMqqdfcrFGDO1mLQhM"
-TELEGRAM_CHAT_ID = "457060306"
+TELEGRAM_CHAT_ID = "@hariteam4770_bot"
 
 smartApi = SmartConnect(API_KEY)
 try:
@@ -71,7 +71,7 @@ def get_current_ist_time():
     return datetime.datetime.utcnow() + datetime.timedelta(hours=5, minutes=30)
 
 def _send_telegram_sync(text_msg: str):
-    """Uses Python built-in urllib to send instant Telegram message."""
+    """Uses Python built-in urllib to send instant Telegram message to Channel."""
     try:
         url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
         payload = urllib.parse.urlencode({
@@ -192,7 +192,6 @@ def calc_ema_series(candles, period=9):
     return ema_list
 
 def get_today_open_price(candles, fallback_price):
-    """Finds today's 09:15 IST open candle price (or latest day open)."""
     if not candles:
         return fallback_price
     ist_today_str = get_current_ist_time().strftime("%Y-%m-%d")
@@ -200,7 +199,6 @@ def get_today_open_price(candles, fallback_price):
         c_date = (datetime.datetime.utcfromtimestamp(c["time"]) + datetime.timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d")
         if c_date == ist_today_str:
             return c["open"]
-    # Fallback to last available trading day's first candle
     last_day_str = (datetime.datetime.utcfromtimestamp(candles[-1]["time"]) + datetime.timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d")
     for c in candles:
         c_date = (datetime.datetime.utcfromtimestamp(c["time"]) + datetime.timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d")
@@ -209,7 +207,6 @@ def get_today_open_price(candles, fallback_price):
     return candles[0]["open"]
 
 def generate_4up_4down_levels(ref_price):
-    """Generates 4 slabs up and 4 slabs down (i = -4 to 4) of 47 and 70 levels just like Pine Script."""
     base_100 = math.floor(ref_price / 100.0) * 100
     levels = []
     for i in range(-4, 5):
@@ -409,7 +406,6 @@ def get_market_data(tf: str = "5m", selected_ce_strike: int = 0, selected_pe_str
         base_p = next((r["ltp_pe"] for r in chain if r["strike"] == active_pe), 160.0)
         pe_candles = [{"time": c["time"], "open": round(max(5.0, base_p - (c["open"] - spot)*0.5), 2), "high": round(max(5.0, base_p - (c["low"] - spot)*0.5), 2), "low": round(max(5.0, base_p - (c["high"] - spot)*0.5), 2), "close": round(max(5.0, base_p - (c["close"] - spot)*0.5), 2)} for c in spot_candles]
 
-    # Calculate Day Open & 4-Up / 4-Down Grid Levels (Pine Script Style)
     spot_open = get_today_open_price(spot_candles, spot)
     ce_open = get_today_open_price(ce_candles, ce_candles[-1]["close"])
     pe_open = get_today_open_price(pe_candles, pe_candles[-1]["close"])
@@ -492,10 +488,10 @@ def reset_strategy_lock():
 
 @app.get("/api/test_telegram")
 def test_telegram():
-    msg = "✅ ટેસ્ટ સફળ! તમારું 47-70 Terminal અને Telegram Bot લાઈવ જોડાઈ ગયું છે."
+    msg = "✅ ટેસ્ટ સફળ! તમારું 47-70 Terminal અને Telegram Channel લાઈવ જોડાઈ ગયું છે."
     res = _send_telegram_sync(msg)
     ist_time = get_current_ist_time().strftime("%I:%M:%S %p")
-    status_txt = "Telegram Sent ✅" if res.get("ok") else f"Error: {res}"
+    status_txt = "Channel Sent ✅" if res.get("ok") else f"Error: {res}"
     STRATEGY_STATE["alert_logs"].insert(0, {"time": ist_time, "msg": f"{msg}\n({status_txt})", "key": f"TEST_{int(time.time())}"})
     return res
 
