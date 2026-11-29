@@ -173,16 +173,13 @@ def fetch_angel_market_data(tokens):
         pass
     return data_dict
 
-def fetch_candle_data_for_token(token, interval_str, exchange="NSE", days_back=4):
-    ist_now = get_current_ist_time()
-    to_date = ist_now.strftime("%Y-%m-%d 15:30")
-    from_date = (ist_now - datetime.timedelta(days=days_back)).strftime("%Y-%m-%d 09:15")
+def fetch_candle_range(token, interval_str, exchange, from_dt, to_dt):
     historic_param = {
         "exchange": exchange,
         "symboltoken": str(token),
         "interval": interval_str,
-        "fromdate": from_date,
-        "todate": to_date
+        "fromdate": from_dt.strftime("%Y-%m-%d 09:15"),
+        "todate": to_dt.strftime("%Y-%m-%d 15:30")
     }
     candles = []
     try:
@@ -204,6 +201,10 @@ def fetch_candle_data_for_token(token, interval_str, exchange="NSE", days_back=4
     except Exception:
         pass
     return candles
+
+def fetch_candle_data_for_token(token, interval_str, exchange="NSE", days_back=4):
+    ist_now = get_current_ist_time()
+    return fetch_candle_range(token, interval_str, exchange, ist_now - datetime.timedelta(days=days_back), ist_now)
 
 def get_real_option_ltp(tok, live_quotes, fallback_price):
     if tok in live_quotes and live_quotes[tok]["ltp"] > 0:
@@ -260,7 +261,7 @@ def generate_4up_4down_levels(ref_price):
             levels.append({"price": lvl_70, "type": "70", "is_current_slab": (i == 0)})
     return levels
 
-# ==================== 4. TREND-DECIDED SMART TELEGRAM ENGINE (TOP INDEX + BOTTOM STRIKE) ====================
+# ==================== 4. ENGLISH LEVELS + GUJARATI EXPLANATION ENGINE ====================
 def evaluate_47_70_engine(spot, spot_ema_val, atm_strike, chain):
     valid_ce = [r for r in chain if 47.0 <= r["ltp_ce"] <= 350.0]
     valid_pe = [r for r in chain if 47.0 <= r["ltp_pe"] <= 350.0]
@@ -287,7 +288,7 @@ def evaluate_47_70_engine(spot, spot_ema_val, atm_strike, chain):
     pe_47, pe_70, pe_tgt = get_opt_levels(best_pe["ltp_pe"])
 
     if s_47 <= spot <= s_70:
-        STRATEGY_STATE["spot_status"] = f"BOX WAIT ({s_47}-{s_70})"
+        STRATEGY_STATE["spot_status"] = f"BOX ({s_47}-{s_70})"
     elif is_uptrend and spot > s_70:
         STRATEGY_STATE["spot_status"] = f"UPTREND >{s_70} (CE)"
         key = f"TREND_UP_{s_70}_{best_ce['strike']}"
@@ -295,11 +296,12 @@ def evaluate_47_70_engine(spot, spot_ema_val, atm_strike, chain):
             STRATEGY_STATE["spot_last_alert_key"] = key
             msg = (
                 f"🟢 [UPTREND SIGNAL - CALL SIDE]\n"
-                f"📌 INDEX (NIFTY 50): ₹{spot:.2f}\n"
-                f"   • Entry: {s_70} | SL: {s_47} | Target: {s_up_tgt}\n"
+                f"INDEX: NIFTY 50 | Price: {spot:.2f}\n"
+                f"Entry: >{s_70} | SL: {s_47} | Target: {s_up_tgt}\n"
                 f"----------------------------------\n"
-                f"🎯 OPTION STRIKE: {best_ce['strike']} CE @ ₹{best_ce['ltp_ce']:.2f}\n"
-                f"   • Entry: >{int(ce_70)} | SL: {int(ce_47)} | Target: {int(ce_tgt)}"
+                f"STRIKE: {best_ce['strike']} CE | Price: {best_ce['ltp_ce']:.2f}\n"
+                f"Entry: >{int(ce_70)} | SL: {int(ce_47)} | Target: {int(ce_tgt)}\n"
+                f"👉 સમજૂતી: માર્કેટમાં તેજી (Uptrend) છે. {best_ce['strike']} CE માં {int(ce_70)} ઉપર Buy એન્ટ્રી બને છે."
             )
             send_telegram_alert(msg, key)
     elif (not is_uptrend) and spot < s_47:
@@ -309,11 +311,12 @@ def evaluate_47_70_engine(spot, spot_ema_val, atm_strike, chain):
             STRATEGY_STATE["spot_last_alert_key"] = key
             msg = (
                 f"🔴 [DOWNTREND SIGNAL - PUT SIDE]\n"
-                f"📌 INDEX (NIFTY 50): ₹{spot:.2f}\n"
-                f"   • Entry: <{s_47} | SL: {s_70} | Target: {s_dn_tgt}\n"
+                f"INDEX: NIFTY 50 | Price: {spot:.2f}\n"
+                f"Entry: <{s_47} | SL: {s_70} | Target: {s_dn_tgt}\n"
                 f"----------------------------------\n"
-                f"🎯 OPTION STRIKE: {best_pe['strike']} PE @ ₹{best_pe['ltp_pe']:.2f}\n"
-                f"   • Entry: >{int(pe_70)} | SL: {int(pe_47)} | Target: {int(pe_tgt)}"
+                f"STRIKE: {best_pe['strike']} PE | Price: {best_pe['ltp_pe']:.2f}\n"
+                f"Entry: >{int(pe_70)} | SL: {int(pe_47)} | Target: {int(pe_tgt)}\n"
+                f"👉 સમજૂતી: માર્કેટમાં મંદી (Downtrend) છે. {best_pe['strike']} PE માં {int(pe_70)} ઉપર Buy એન્ટ્રી બને છે."
             )
             send_telegram_alert(msg, key)
 
@@ -331,8 +334,9 @@ def evaluate_47_70_engine(spot, spot_ema_val, atm_strike, chain):
             if ltp >= active["target"]:
                 msg = (
                     f"🏆 [TARGET HIT - {side}]\n"
-                    f"📌 INDEX (NIFTY 50): ₹{spot:.2f}\n"
-                    f"🎯 STRIKE: {strike} {side} | Entry: ₹{active['entry']} ➡️ Hit: ₹{ltp:.2f} (Target ₹{int(active['target'])})"
+                    f"INDEX: NIFTY 50 | Price: {spot:.2f}\n"
+                    f"STRIKE: {strike} {side} | Entry: {active['entry']} -> Exit: {ltp:.2f} | Target: {int(active['target'])}\n"
+                    f"👉 સમજૂતી: ટાર્ગેટ {int(active['target'])} પૂરો થઈ ગયો છે, પ્રોફિટ બુક કરો!"
                 )
                 send_telegram_alert(msg, f"TGT_{side}_{strike}_{int(active['target'])}")
                 STRATEGY_STATE["hit_history"].insert(0, f"{get_current_ist_time().strftime('%H:%M')} | {strike} {side} ({int(active['entry'])}→{int(active['target'])}) HIT ✅")
@@ -342,30 +346,32 @@ def evaluate_47_70_engine(spot, spot_ema_val, atm_strike, chain):
             elif ltp < active["sl"]:
                 msg = (
                     f"❌ [STOPLOSS HIT - {side}]\n"
-                    f"📌 INDEX (NIFTY 50): ₹{spot:.2f}\n"
-                    f"🛑 STRIKE: {strike} {side} | LTP: ₹{ltp:.2f} (SL ₹{int(active['sl'])} તૂટ્યું)"
+                    f"INDEX: NIFTY 50 | Price: {spot:.2f}\n"
+                    f"STRIKE: {strike} {side} | Price: {ltp:.2f} | SL: {int(active['sl'])}\n"
+                    f"👉 સમજૂતી: {int(active['sl'])} (47 લેવલ) તૂટ્યું છે, સ્ટોપલોસ થયો હોવાથી ટ્રેડમાંથી બહાર નીકળી જાઓ."
                 )
                 send_telegram_alert(msg, f"SL_{side}_{strike}_{int(active['sl'])}")
                 STRATEGY_STATE[trade_key] = None
                 return {"status": "SL HIT ❌", "sl": active["sl"], "target": active["target"], "lvl_47": lvl_47, "lvl_70": lvl_70}
 
             rem = round(active["target"] - ltp, 1)
-            return {"status": f"🔒 LOCKED (બાકી: {rem} pts)", "sl": active["sl"], "target": active["target"], "lvl_47": lvl_47, "lvl_70": lvl_70}
+            return {"status": f"🔒 LOCKED ({rem} pts)", "sl": active["sl"], "target": active["target"], "lvl_47": lvl_47, "lvl_70": lvl_70}
 
         if not trend_aligned:
-            return {"status": f"WAIT TREND ({int(lvl_47)}-{int(lvl_70)})", "sl": lvl_47, "target": tgt_147, "lvl_47": lvl_47, "lvl_70": lvl_70}
+            return {"status": f"WAIT ({int(lvl_47)}-{int(lvl_70)})", "sl": lvl_47, "target": tgt_147, "lvl_47": lvl_47, "lvl_70": lvl_70}
 
         if lvl_47 <= ltp <= lvl_70:
             w_id = f"WATCH_{side}_{strike}_{int(lvl_47)}_{int(lvl_70)}"
             if STRATEGY_STATE[watch_key] != w_id:
                 STRATEGY_STATE[watch_key] = w_id
-                idx_info = f"Entry: {s_70} | SL: {s_47} | Tgt: {s_up_tgt}" if side == "CE" else f"Entry: <{s_47} | SL: {s_70} | Tgt: {s_dn_tgt}"
+                idx_line = f"Entry: >{s_70} | SL: {s_47} | Target: {s_up_tgt}" if side == "CE" else f"Entry: <{s_47} | SL: {s_70} | Target: {s_dn_tgt}"
                 send_telegram_alert(
-                    f"⚡ [WATCH BOX - {'UPTREND CE' if side=='CE' else 'DOWNTREND PE'}]\n"
-                    f"📌 INDEX (NIFTY 50): ₹{spot:.2f} ({idx_info})\n"
+                    f"⚡ [WATCH ZONE - {side}]\n"
+                    f"INDEX: NIFTY 50 | Price: {spot:.2f} ({idx_line})\n"
                     f"----------------------------------\n"
-                    f"🎯 STRIKE: {strike} {side} @ ₹{ltp:.2f} ({int(lvl_47)}-{int(lvl_70)} બોક્સ)\n"
-                    f"   • Buy >{int(lvl_70)} | SL: {int(lvl_47)} | Target: {int(tgt_147)}",
+                    f"STRIKE: {strike} {side} | Price: {ltp:.2f}\n"
+                    f"Entry: >{int(lvl_70)} | SL: {int(lvl_47)} | Target: {int(tgt_147)}\n"
+                    f"👉 સમજૂતી: આ સ્ટ્રાઈક {int(lvl_47)} થી {int(lvl_70)} વચ્ચે ચાલે છે. {int(lvl_70)} ઉપર જાય ત્યારે Buy કરવા માટે તૈયાર રહો.",
                     w_id
                 )
             return {"status": f"⚡ BOX ({int(lvl_47)}-{int(lvl_70)})", "sl": lvl_47, "target": tgt_147, "lvl_47": lvl_47, "lvl_70": lvl_70}
@@ -378,13 +384,14 @@ def evaluate_47_70_engine(spot, spot_ema_val, atm_strike, chain):
                 "target": tgt_147,
                 "time": get_current_ist_time().strftime("%H:%M")
             }
-            idx_info = f"Entry: {s_70} | SL: {s_47} | Tgt: {s_up_tgt}" if side == "CE" else f"Entry: <{s_47} | SL: {s_70} | Tgt: {s_dn_tgt}"
+            idx_line = f"Entry: >{s_70} | SL: {s_47} | Target: {s_up_tgt}" if side == "CE" else f"Entry: <{s_47} | SL: {s_70} | Target: {s_dn_tgt}"
             send_telegram_alert(
-                f"🚀 [BUY ENTRY - {'UPTREND CALL' if side=='CE' else 'DOWNTREND PUT'}]\n"
-                f"📌 INDEX (NIFTY 50): ₹{spot:.2f} ({idx_info})\n"
+                f"🚀 [BUY ENTRY - {side}]\n"
+                f"INDEX: NIFTY 50 | Price: {spot:.2f} ({idx_line})\n"
                 f"----------------------------------\n"
-                f"🎯 STRIKE: {strike} {side} @ ₹{ltp:.2f}\n"
-                f"   • Entry: >{int(lvl_70)} | SL: ₹{int(lvl_47)} | Target: ₹{int(tgt_147)}",
+                f"STRIKE: {strike} {side} | Price: {ltp:.2f}\n"
+                f"Entry: >{int(lvl_70)} | SL: {int(lvl_47)} | Target: {int(tgt_147)}\n"
+                f"👉 સમજૂતી: {int(lvl_70)} લેવલ ક્રોસ થયું છે, હવે Buy ઓર્ડર લો અને SL {int(lvl_47)} રાખો.",
                 f"ENTRY_{side}_{strike}_{int(lvl_70)}"
             )
             return {"status": f"🚀 ENTRY >{int(lvl_70)}", "sl": lvl_47, "target": tgt_147, "lvl_47": lvl_47, "lvl_70": lvl_70}
@@ -513,26 +520,38 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
         CACHE_STORE["market_time"] = now
     return result
 
-# ==================== 6. DAY-WISE 30-DAY BACKTEST ENGINE (5-MIN OPEN TO CLOSE) ====================
+# ==================== 6. FAST CHUNKED 30-DAY BACKTEST ENGINE ====================
 @app.get("/api/backtest_data")
 def get_daywise_backtest():
     now = time.time()
     if CACHE_STORE["backtest_data"] and (now - CACHE_STORE["backtest_time"]) < 300:
         return CACHE_STORE["backtest_data"]
 
-    candles = fetch_candle_data_for_token("99926000", "FIVE_MINUTE", "NSE", days_back=32)
-    if not candles:
-        return {"days": [], "summary": {"total_days": 0, "total_trades": 0, "hits": 0, "sls": 0, "net_pts": 0}}
+    ist_now = get_current_ist_time()
+    all_candles = []
+    for chunk_idx in range(3):
+        end_dt = ist_now - datetime.timedelta(days=chunk_idx * 10)
+        start_dt = ist_now - datetime.timedelta(days=(chunk_idx + 1) * 10)
+        part = fetch_candle_range("99926000", "FIVE_MINUTE", "NSE", start_dt, end_dt)
+        if part:
+            all_candles.extend(part)
+        time.sleep(0.25)
 
-    # Group candles by IST Date
+    unique_map = {c["time"]: c for c in all_candles}
+    candles = [unique_map[k] for k in sorted(unique_map.keys())]
+
+    if not candles:
+        return {"days": [], "summary": {"total_days": 0, "total_trades": 0, "hits": 0, "sls": 0, "win_rate": 0, "net_pts": 0}}
+
     days_map = {}
     for c in candles:
         dt_ist = datetime.datetime.utcfromtimestamp(c["time"]) + datetime.timedelta(hours=5, minutes=30)
-        d_str = dt_ist.strftime("%Y-%m-%d")
+        d_str = dt_ist.strftime("%d-%m-%Y")
+        sort_key = dt_ist.strftime("%Y-%m-%d")
         t_str = dt_ist.strftime("%H:%M")
         c_copy = dict(c)
         c_copy["ist_time"] = t_str
-        days_map.setdefault(d_str, []).append(c_copy)
+        days_map.setdefault(sort_key, {"disp_date": d_str, "candles": []})["candles"].append(c_copy)
 
     day_results = []
     total_trades = 0
@@ -540,16 +559,15 @@ def get_daywise_backtest():
     total_sls = 0
     net_pts = 0.0
 
-    for d_str in sorted(days_map.keys(), reverse=True):
-        day_candles = days_map[d_str]
+    for s_key in sorted(days_map.keys(), reverse=True):
+        day_candles = days_map[s_key]["candles"]
+        disp_date = days_map[s_key]["disp_date"]
         if len(day_candles) < 3:
             continue
 
         day_open = day_candles[0]["open"]
         day_close = day_candles[-1]["close"]
-        base_100 = math.floor(day_open / 100.0) * 100
 
-        # Active trade state for the day
         active_trade = None
         trades_today = []
 
@@ -559,9 +577,8 @@ def get_daywise_backtest():
             low = c["low"]
             t_str = c["ist_time"]
 
-            # 1. Manage open trade
             if active_trade:
-                if active_trade["side"] == "UPTREND (CE)":
+                if active_trade["side"] == "UPTREND (CALL)":
                     if high >= active_trade["target"]:
                         pts = round(active_trade["target"] - active_trade["entry"], 1)
                         active_trade["exit_time"] = t_str
@@ -582,7 +599,7 @@ def get_daywise_backtest():
                         total_sls += 1
                         net_pts += pts
                         active_trade = None
-                else:  # DOWNTREND (PE)
+                else:
                     if low <= active_trade["target"]:
                         pts = round(active_trade["entry"] - active_trade["target"], 1)
                         active_trade["exit_time"] = t_str
@@ -604,16 +621,14 @@ def get_daywise_backtest():
                         net_pts += pts
                         active_trade = None
 
-            # 2. Look for new entry if no active trade (max 2 trades/day)
             if not active_trade and len(trades_today) < 2 and t_str < "15:00":
                 cur_b = math.floor(price / 100.0) * 100
                 l_47 = cur_b + 47
                 l_70 = cur_b + 70
 
-                # Uptrend Entry: breaks 70 -> SL 47, Target +147 (77 pts)
                 if c["open"] <= l_70 and price > l_70:
                     active_trade = {
-                        "side": "UPTREND (CE)",
+                        "side": "UPTREND (CALL)",
                         "entry_time": t_str,
                         "entry": l_70,
                         "sl": l_47,
@@ -622,10 +637,9 @@ def get_daywise_backtest():
                         "result": "EOD CLOSE",
                         "pts": 0.0
                     }
-                # Downtrend Entry: breaks 47 -> SL 70, Target -53 (100 pts / prev 47)
                 elif c["open"] >= l_47 and price < l_47:
                     active_trade = {
-                        "side": "DOWNTREND (PE)",
+                        "side": "DOWNTREND (PUT)",
                         "entry_time": t_str,
                         "entry": l_47,
                         "sl": l_70,
@@ -636,7 +650,7 @@ def get_daywise_backtest():
                     }
 
         if active_trade:
-            if active_trade["side"] == "UPTREND (CE)":
+            if active_trade["side"] == "UPTREND (CALL)":
                 active_trade["pts"] = round(day_close - active_trade["entry"], 1)
             else:
                 active_trade["pts"] = round(active_trade["entry"] - day_close, 1)
@@ -644,15 +658,11 @@ def get_daywise_backtest():
             total_trades += 1
             net_pts += active_trade["pts"]
 
-        day_pts = round(sum(t["pts"] for t in trades_today), 1)
         day_results.append({
-            "date": d_str,
+            "date": disp_date,
             "day_open": round(day_open, 2),
             "day_close": round(day_close, 2),
-            "slab_47": base_100 + 47,
-            "slab_70": base_100 + 70,
-            "trades": trades_today,
-            "day_pts": day_pts
+            "trades": trades_today
         })
 
     win_rate = round((total_hits / total_trades) * 100, 1) if total_trades > 0 else 0.0
@@ -711,24 +721,25 @@ def reset_strategy_lock():
 @app.get("/api/test_telegram")
 def test_telegram():
     msg = (
-        "🟢 [TEST TREND ALERT - CALL SIDE]\n"
-        "📌 INDEX (NIFTY 50): ₹25,607.20\n"
-        "   • Entry: 25670 | SL: 25647 | Target: 25747\n"
+        "🟢 [TEST SIGNAL - CALL SIDE]\n"
+        "INDEX: NIFTY 50 | Price: 25607.20\n"
+        "Entry: >25670 | SL: 25647 | Target: 25747\n"
         "----------------------------------\n"
-        "🎯 OPTION STRIKE: 25600 CE @ ₹140.55\n"
-        "   • Entry: >170 | SL: 147 | Target: 247"
+        "STRIKE: 25600 CE | Price: 140.55\n"
+        "Entry: >170 | SL: 147 | Target: 247\n"
+        "👉 સમજૂતી: 170 લેવલ ક્રોસ થાય ત્યારે Buy એન્ટ્રી લેવી અને SL 147 રાખવો."
     )
     res = _send_telegram_sync(msg)
     ist_time = get_current_ist_time().strftime("%I:%M:%S %p")
-    status_txt = "Channel Sent ✅" if res.get("ok") else f"Error: {res}"
+    status_txt = "Telegram Sent ✅" if res.get("ok") else f"Error: {res}"
     STRATEGY_STATE["alert_logs"].insert(0, {"time": ist_time, "msg": f"{msg}\n({status_txt})", "key": f"TEST_{int(time.time())}"})
     return res
 
-# ==================== 8. PAGE 1: WHITE SCREEN 3-CHART TERMINAL WITH 1-9 EMA ZONE ====================
+# ==================== 8. PAGE 1: WHITE SCREEN 3-CHART TERMINAL WITH TRUE 1-9 EMA RIBBON ZONE ====================
 TERMINAL_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
-    <title>Hari 47-70 Master Terminal (1-9 EMA Zone + Dark Lines)</title>
+    <title>Hari 47-70 Master Terminal (1-9 EMA Ribbon)</title>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
@@ -760,7 +771,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
         .mini-tbl th { background: #e2e8f0; color: #334155; padding: 4px; font-size: 10.5px; font-weight: 800; }
         .mini-tbl td { padding: 5px 3px; border-bottom: 1px solid #e2e8f0; font-weight: 800; }
 
-        .alert-box { height: 220px; background: #eff6ff; border-bottom: 1.5px solid #93c5fd; padding: 8px 10px; overflow-y: auto; }
+        .alert-box { height: 225px; background: #eff6ff; border-bottom: 1.5px solid #93c5fd; padding: 8px 10px; overflow-y: auto; }
         .alert-hdr { font-size: 12.5px; font-weight: 900; color: #1d4ed8; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; }
         .alert-item { padding: 7px 9px; margin-bottom: 6px; border-radius: 6px; background: #ffffff; border: 1px solid #bfdbfe; border-left: 4px solid #0284c7; font-size: 13.5px; font-weight: 700; line-height: 1.45; white-space: pre-line; color: #0f172a; box-shadow: 0 1px 2px rgba(0,0,0,0.05); }
 
@@ -802,7 +813,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
     <div class="workspace">
         <div class="charts-column">
             <div class="spot-card">
-                <div class="chart-lbl" id="lbl_spot" style="color:#0369a1;">NIFTY 50 SPOT • 1-9 EMA ZONE + DARK 47/70 LINES</div>
+                <div class="chart-lbl" id="lbl_spot" style="color:#0369a1;">NIFTY 50 SPOT • 1-9 EMA RIBBON ZONE + DARK 47/70 LINES</div>
                 <div id="chart_spot" class="chart-box"></div>
             </div>
             <div class="opt-row">
@@ -846,7 +857,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
             </div>
 
             <div class="chain-header">
-                <span>OPTION CHAIN (ગ્રીન = 47–350 રેન્જ)</span>
+                <span>OPTION CHAIN (Green = 47–350 Range)</span>
                 <span style="font-size:10.5px; color:#475569;" id="tokenStatus">Live Feed</span>
             </div>
             <div class="chain-scroll">
@@ -876,28 +887,22 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
         };
         const cOpts = { upColor: '#16a34a', downColor: '#dc2626', borderUpColor: '#16a34a', borderDownColor: '#dc2626', wickUpColor: '#16a34a', wickDownColor: '#dc2626' };
 
-        function createChartWithEmaZone(containerId) {
+        function createChartWithTrueRibbon(containerId) {
             const chart = LightweightCharts.createChart(document.getElementById(containerId), tvOpts);
-            // Shaded 1-9 EMA Zone (Green when 1 EMA >= 9 EMA, Red when 1 EMA < 9 EMA)
-            const zoneSeries = chart.addBaselineSeries({
-                baseValue: { type: 'price', price: 0 },
-                topFillColor1: 'rgba(22, 163, 74, 0.22)',
-                topFillColor2: 'rgba(22, 163, 74, 0.08)',
-                topLineColor: 'rgba(22, 163, 74, 0.0)',
-                bottomFillColor1: 'rgba(220, 38, 38, 0.08)',
-                bottomFillColor2: 'rgba(220, 38, 38, 0.22)',
-                bottomLineColor: 'rgba(220, 38, 38, 0.0)',
+            const ribbonSeries = chart.addHistogramSeries({
                 priceLineVisible: false,
-                lastValueVisible: false
+                lastValueVisible: false,
+                base: 0
             });
             const candleSeries = chart.addCandlestickSeries(cOpts);
-            const ema9Series = chart.addLineSeries({ color: '#475569', lineWidth: 2, title: '9 EMA' });
-            return { chart, candleSeries, ema9Series, zoneSeries };
+            const ema1Series = chart.addLineSeries({ color: 'rgba(22, 163, 74, 0.45)', lineWidth: 1, priceLineVisible: false, lastValueVisible: false });
+            const ema9Series = chart.addLineSeries({ color: '#64748b', lineWidth: 2, title: '9 EMA' });
+            return { chart, candleSeries, ema1Series, ema9Series, ribbonSeries };
         }
 
-        const spotObj = createChartWithEmaZone('chart_spot');
-        const ceObj = createChartWithEmaZone('chart_ce');
-        const peObj = createChartWithEmaZone('chart_pe');
+        const spotObj = createChartWithTrueRibbon('chart_spot');
+        const ceObj = createChartWithTrueRibbon('chart_ce');
+        const peObj = createChartWithTrueRibbon('chart_pe');
 
         let sLines = [], ceLines = [], peLines = [];
         let selectedCE = 0, selectedPE = 0;
@@ -908,7 +913,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
             if (dayOpenPrice && dayOpenPrice > 0) {
                 lines.push({
                     price: dayOpenPrice,
-                    color: '#ca8a04',
+                    color: '#eab308',
                     width: 2,
                     style: LightweightCharts.LineStyle.Dashed,
                     title: 'OPEN ' + dayOpenPrice.toFixed(1)
@@ -928,8 +933,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                     const is70 = lvl.type === '70';
                     lines.push({
                         price: lvl.price,
-                        // DARK SOLID 47 & 70 HORIZONTAL LINES
-                        color: is70 ? '#15803d' : '#c2410c',
+                        color: is70 ? '#15803d' : '#ea580c',
                         width: 2,
                         style: LightweightCharts.LineStyle.Solid,
                         title: String(lvl.price)
@@ -954,15 +958,27 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
             });
         }
 
-        function renderChartWithZone(chartObj, candles, ema9, gridLines) {
+        function renderChartWithRibbon(chartObj, candles, ema9, gridLines) {
             if (!candles || candles.length === 0) return;
             const cData = candles.map(c => ({ time: c.time + 19800, open: c.open, high: c.high, low: c.low, close: c.close }));
             const eData = ema9.map(e => ({ time: e.time + 19800, value: e.value }));
-            const lastEma = eData[eData.length - 1].value;
 
-            chartObj.zoneSeries.applyOptions({ baseValue: { type: 'price', price: lastEma } });
-            chartObj.zoneSeries.setData(cData.map(c => ({ time: c.time, value: c.close })));
+            const ribbonData = [];
+            for (let i = 0; i < cData.length; i++) {
+                const e1 = cData[i].close;
+                const e9 = eData[i] ? eData[i].value : e1;
+                const isBull = e1 >= e9;
+                ribbonData.push({
+                    time: cData[i].time,
+                    value: Math.max(e1, e9),
+                    base: Math.min(e1, e9),
+                    color: isBull ? 'rgba(22, 163, 74, 0.28)' : 'rgba(220, 38, 38, 0.28)'
+                });
+            }
+
+            chartObj.ribbonSeries.setData(ribbonData);
             chartObj.candleSeries.setData(cData);
+            chartObj.ema1Series.setData(cData.map(c => ({ time: c.time, value: c.close })));
             chartObj.ema9Series.setData(eData);
             updatePriceLines(chartObj.candleSeries, chartObj === spotObj ? sLines : (chartObj === ceObj ? ceLines : peLines), gridLines);
         }
@@ -998,18 +1014,18 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                     expiryInitialized = true;
                 }
 
-                renderChartWithZone(spotObj, d.candles, d.spot_ema9, buildDarkGridLines(d.grid_levels.spot, d.spot_open, 0));
+                renderChartWithRibbon(spotObj, d.candles, d.spot_ema9, buildDarkGridLines(d.grid_levels.spot, d.spot_open, 0));
 
                 if (d.ce_candles && d.ce_candles.length > 0) {
                     const lastCe = d.ce_candles[d.ce_candles.length - 1].close;
                     document.getElementById('lbl_ce').innerText = `CALL: ${d.active_ce} CE (₹${lastCe}) • ${d.levels.ce.status}`;
-                    renderChartWithZone(ceObj, d.ce_candles, d.ce_ema9, buildDarkGridLines(d.grid_levels.ce, d.ce_open, d.levels.ce.target));
+                    renderChartWithRibbon(ceObj, d.ce_candles, d.ce_ema9, buildDarkGridLines(d.grid_levels.ce, d.ce_open, d.levels.ce.target));
                 }
 
                 if (d.pe_candles && d.pe_candles.length > 0) {
                     const lastPe = d.pe_candles[d.pe_candles.length - 1].close;
                     document.getElementById('lbl_pe').innerText = `PUT: ${d.active_pe} PE (₹${lastPe}) • ${d.levels.pe.status}`;
-                    renderChartWithZone(peObj, d.pe_candles, d.pe_ema9, buildDarkGridLines(d.grid_levels.pe, d.pe_open, d.levels.pe.target));
+                    renderChartWithRibbon(peObj, d.pe_candles, d.pe_ema9, buildDarkGridLines(d.grid_levels.pe, d.pe_open, d.levels.pe.target));
                 }
 
                 if (fit) {
@@ -1021,7 +1037,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                 document.getElementById('radarBody').innerHTML = `
                     <tr>
                         <td style="color:#b45309;">SPOT</td>
-                        <td style="color:#c2410c;">${d.levels.spot_47}</td>
+                        <td style="color:#ea580c;">${d.levels.spot_47}</td>
                         <td style="color:#15803d;">${d.levels.spot_70}</td>
                         <td>--</td>
                         <td style="color:#0369a1; font-size:10.5px;">${d.levels.spot_status}</td>
@@ -1089,7 +1105,7 @@ BACKTEST_HTML = r"""<!DOCTYPE html>
         .stat-card { background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 8px; padding: 12px; text-align: center; }
         .stat-lbl { font-size: 11.5px; color: #64748b; font-weight: 800; }
         .stat-val { font-size: 20px; font-weight: 900; margin-top: 4px; }
-        table { width: 100%; border-collapse: collapse; background: #ffffff; border-radius: 8px; overflow: hidden; border: 1.5px solid #cbd5e1; font-size: 13px; }
+        table { width: 100%; border-collapse: collapse; background: #ffffff; border-radius: 8px; overflow: hidden; border: 1.5px solid #cbd5e1; font-size: 13.5px; }
         th { background: #e2e8f0; color: #1e293b; padding: 10px 8px; text-align: center; font-weight: 900; }
         td { padding: 9px 8px; border-bottom: 1px solid #e2e8f0; text-align: center; font-weight: 700; }
         tr:hover { background: #f1f5f9; }
@@ -1100,28 +1116,28 @@ BACKTEST_HTML = r"""<!DOCTYPE html>
 <body>
     <div class="top-bar">
         <div>
-            <h2 style="color:#0369a1; font-size:18px;">📅 HARI 47-70 STRATEGY — DAY-WISE BACKTEST (LAST 30 DAYS • 5M OPEN TO CLOSE)</h2>
-            <p style="font-size:12px; color:#64748b; margin-top:2px;">Uptrend: 70 Entry, 47 SL, +147 Target | Downtrend: 47 Entry, 70 SL, -53 Target</p>
+            <h2 style="color:#0369a1; font-size:18px;">📅 HARI 47-70 STRATEGY — 30-DAY BACKTEST REPORT (5M OPEN TO CLOSE)</h2>
+            <p style="font-size:12.5px; color:#475569; margin-top:2px;">Uptrend: Entry 70, SL 47, Target +147 | Downtrend: Entry 47, SL 70, Target -53</p>
         </div>
         <a href="/" class="btn-back">⬅️ Back to 3-Charts Terminal</a>
     </div>
 
     <div class="stats-grid" id="summaryGrid">
         <div class="stat-card"><div class="stat-lbl">TOTAL DAYS</div><div class="stat-val" id="sDays">--</div></div>
-        <div class="stat-card"><div class="stat-lbl">TOTAL TRADES</div><div class="stat-val" id="sTrades">--</div></div>
+        <div class="stat-card"><div class="stat-lbl">TOTAL TRADES (WIN %)</div><div class="stat-val" id="sTrades">--</div></div>
         <div class="stat-card"><div class="stat-lbl">TARGET HIT ✅</div><div class="stat-val" style="color:#16a34a;" id="sHits">--</div></div>
         <div class="stat-card"><div class="stat-lbl">SL HIT ❌</div><div class="stat-val" style="color:#dc2626;" id="sSls">--</div></div>
-        <div class="stat-card"><div class="stat-lbl">NET NIFTY POINTS</div><div class="stat-val" style="color:#0284c7;" id="sPts">--</div></div>
+        <div class="stat-card"><div class="stat-lbl">NET POINTS</div><div class="stat-val" style="color:#0284c7;" id="sPts">--</div></div>
     </div>
 
     <table>
         <thead>
             <tr>
                 <th>DATE</th>
-                <th>DAY OPEN / CLOSE</th>
+                <th>OPEN / CLOSE</th>
                 <th>TREND SIDE</th>
                 <th>ENTRY TIME</th>
-                <th>ENTRY PRICE</th>
+                <th>ENTRY</th>
                 <th>SL</th>
                 <th>TARGET</th>
                 <th>EXIT TIME</th>
@@ -1129,7 +1145,7 @@ BACKTEST_HTML = r"""<!DOCTYPE html>
                 <th>POINTS</th>
             </tr>
         </thead>
-        <tbody id="btBody"><tr><td colspan="10">Loading 30-day 5m candle backtest data from Angel One...</td></tr></tbody>
+        <tbody id="btBody"><tr><td colspan="10">Angel One માંથી છેલ્લા 30 દિવસનો 5-મિનિટ ડેટા લોડ થઈ રહ્યો છે (3-4 સેકન્ડ રાહ જુઓ)...</td></tr></tbody>
     </table>
 
     <script>
@@ -1138,10 +1154,15 @@ BACKTEST_HTML = r"""<!DOCTYPE html>
                 let res = await fetch('/api/backtest_data');
                 let d = await res.json();
                 document.getElementById('sDays').innerText = d.summary.total_days;
-                document.getElementById('sTrades').innerText = `${d.summary.total_trades} (${d.summary.win_rate}% Win)`;
+                document.getElementById('sTrades').innerText = `${d.summary.total_trades} (${d.summary.win_rate}%)`;
                 document.getElementById('sHits').innerText = d.summary.hits;
                 document.getElementById('sSls').innerText = d.summary.sls;
                 document.getElementById('sPts').innerText = (d.summary.net_pts >= 0 ? '+' : '') + d.summary.net_pts + ' pts';
+
+                if (!d.days || d.days.length === 0) {
+                    document.getElementById('btBody').innerHTML = '<tr><td colspan="10" style="color:#dc2626;">ડેટા લોડ થઈ શક્યો નથી, કૃપા કરીને પેજ રિફ્રેશ કરો.</td></tr>';
+                    return;
+                }
 
                 let rows = '';
                 d.days.forEach(day => {
@@ -1149,7 +1170,7 @@ BACKTEST_HTML = r"""<!DOCTYPE html>
                         rows += `<tr>
                             <td><b>${day.date}</b></td>
                             <td>${day.day_open} → ${day.day_close}</td>
-                            <td colspan="7" style="color:#94a3b8;">No 47-70 Breakout Triggered</td>
+                            <td colspan="7" style="color:#94a3b8;">આ દિવસે કોઈ 47-70 બ્રેકઆઉટ બન્યો નથી</td>
                             <td>0.0</td>
                         </tr>`;
                     } else {
@@ -1172,7 +1193,9 @@ BACKTEST_HTML = r"""<!DOCTYPE html>
                     }
                 });
                 document.getElementById('btBody').innerHTML = rows;
-            } catch (e) {}
+            } catch (e) {
+                document.getElementById('btBody').innerHTML = '<tr><td colspan="10" style="color:#dc2626;">એરર આવી છે, પેજ રિફ્રેશ કરો.</td></tr>';
+            }
         }
         loadBacktest();
     </script>
