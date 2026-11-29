@@ -291,7 +291,6 @@ def generate_4up_4down_levels(day_open_price):
     return levels
 
 def build_per_day_segments(candles):
-    """For EVERY trading day in the 30-day chart, builds that day's Open + 4-Up & 4-Down (47/70) levels from 09:15 to 15:25."""
     if not candles:
         return []
     days_grouped = {}
@@ -331,8 +330,8 @@ def evaluate_47_70_engine(spot, spot_ema_val, atm_strike, chain):
     s_base = math.floor(spot / 100.0) * 100
     s_47 = s_base + 47
     s_70 = s_base + 70
-    s_up_tgt = s_base + 147
-    s_dn_tgt = s_base - 53
+    s_up_tgt = s_base + 147     # +77 pts (e.g. 25270 -> 25347)
+    s_dn_tgt = s_base - 30      # -77 pts (e.g. 25247 -> 25170)
 
     is_uptrend = spot >= spot_ema_val
 
@@ -346,33 +345,33 @@ def evaluate_47_70_engine(spot, spot_ema_val, atm_strike, chain):
     if s_47 <= spot <= s_70:
         STRATEGY_STATE["spot_status"] = f"BOX ({s_47}-{s_70})"
     elif is_uptrend and spot > s_70:
-        STRATEGY_STATE["spot_status"] = f"UPTREND >{s_70} (CE)"
+        STRATEGY_STATE["spot_status"] = f"GREEN ZONE >{s_70} (CE)"
         key = f"TREND_UP_{s_70}_{best_ce['strike']}"
         if STRATEGY_STATE["spot_last_alert_key"] != key:
             STRATEGY_STATE["spot_last_alert_key"] = key
             msg = (
-                f"🟢 [UPTREND SIGNAL - CALL SIDE]\n"
+                f"🟢 [UPTREND SIGNAL - GREEN ZONE]\n"
                 f"INDEX: NIFTY 50 | Price: {spot:.2f}\n"
                 f"Entry: >{s_70} | SL: {s_47} | Target: {s_up_tgt}\n"
                 f"----------------------------------\n"
                 f"STRIKE: {best_ce['strike']} CE | Price: {best_ce['ltp_ce']:.2f}\n"
                 f"Entry: >{int(ce_70)} | SL: {int(ce_47)} | Target: {int(ce_tgt)}\n"
-                f"👉 સમજૂતી: માર્કેટમાં તેજી (Uptrend) છે. {best_ce['strike']} CE માં {int(ce_70)} ઉપર Buy એન્ટ્રી બને છે."
+                f"👉 સમજૂતી: માર્કેટ ગ્રીન ઝોન (Uptrend) માં છે. {best_ce['strike']} CE માં {int(ce_70)} ઉપર Buy એન્ટ્રી બને છે."
             )
             send_telegram_alert(msg, key)
     elif (not is_uptrend) and spot < s_47:
-        STRATEGY_STATE["spot_status"] = f"DOWNTREND <{s_47} (PE)"
+        STRATEGY_STATE["spot_status"] = f"RED ZONE <{s_47} (PE)"
         key = f"TREND_DN_{s_47}_{best_pe['strike']}"
         if STRATEGY_STATE["spot_last_alert_key"] != key:
             STRATEGY_STATE["spot_last_alert_key"] = key
             msg = (
-                f"🔴 [DOWNTREND SIGNAL - PUT SIDE]\n"
+                f"🔴 [DOWNTREND SIGNAL - RED ZONE]\n"
                 f"INDEX: NIFTY 50 | Price: {spot:.2f}\n"
                 f"Entry: <{s_47} | SL: {s_70} | Target: {s_dn_tgt}\n"
                 f"----------------------------------\n"
                 f"STRIKE: {best_pe['strike']} PE | Price: {best_pe['ltp_pe']:.2f}\n"
                 f"Entry: >{int(pe_70)} | SL: {int(pe_47)} | Target: {int(pe_tgt)}\n"
-                f"👉 સમજૂતી: માર્કેટમાં મંદી (Downtrend) છે. {best_pe['strike']} PE માં {int(pe_70)} ઉપર Buy એન્ટ્રી બને છે."
+                f"👉 સમજૂતી: માર્કેટ રેડ ઝોન (Downtrend) માં છે. {best_pe['strike']} PE માં {int(pe_70)} ઉપર Buy એન્ટ્રી બને છે."
             )
             send_telegram_alert(msg, key)
 
@@ -576,18 +575,24 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
         CACHE_STORE["market_time"] = now
     return result
 
-# ==================== 6. EXACT 09:15-15:25 IST 30-DAY BACKTEST ENGINE ====================
+# ==================== 6. EXACT GREEN/RED ZONE + RETEST/CLOSE 30-DAY BACKTEST ====================
 @app.get("/api/backtest_data")
 def get_daywise_backtest():
     candles = get_spot_30d_candles("FIVE_MINUTE")
     if not candles:
         return {"days": [], "summary": {"total_days": 0, "total_trades": 0, "hits": 0, "sls": 0, "win_rate": 0, "net_pts": 0}}
 
+    # Calculate 9 EMA across full 30-day series to determine Green Zone (1 EMA > 9 EMA) & Red Zone (1 EMA < 9 EMA)
+    ema9_series = calc_ema_series(candles, 9)
+    ema9_map = {e["time"]: e["value"] for e in ema9_series}
+
     days_map = {}
     for c in candles:
-        sort_key = c["ist_date"]
-        disp_date = c["disp_date"]
-        days_map.setdefault(sort_key, {"disp_date": disp_date, "candles": []})["candles"].append(c)
+        c_copy = dict(c)
+        c_copy["ema9"] = ema9_map.get(c["time"], c["close"])
+        sort_key = c_copy["ist_date"]
+        disp_date = c_copy["disp_date"]
+        days_map.setdefault(sort_key, {"disp_date": disp_date, "candles": []})["candles"].append(c_copy)
 
     day_results = []
     total_trades = 0
@@ -604,7 +609,7 @@ def get_daywise_backtest():
         day_open = day_candles[0]["open"]
         day_close = day_candles[-1]["close"]
 
-        # That day's 4 levels UP and 4 levels DOWN from Day Open (09:15 IST)
+        # Build that day's 4 levels UP and 4 levels DOWN from Day Open (09:15 IST)
         day_grid = generate_4up_4down_levels(day_open)
         levels_70 = [x["price"] for x in day_grid if x["type"] == "70"]
         levels_47 = [x["price"] for x in day_grid if x["type"] == "47"]
@@ -618,8 +623,13 @@ def get_daywise_backtest():
             price = c["close"]
             high = c["high"]
             low = c["low"]
+            ema9 = c["ema9"]
             t_str = c["ist_time"]
 
+            is_green_zone = price > ema9
+            is_red_zone = price < ema9
+
+            # 1. Manage Open Trade (77-pt Target vs 23-pt SL)
             if active_trade:
                 if active_trade["side"] == "UPTREND (CALL)":
                     if high >= active_trade["target"]:
@@ -642,7 +652,7 @@ def get_daywise_backtest():
                         total_sls += 1
                         net_pts += pts
                         active_trade = None
-                else:
+                else:  # DOWNTREND (PUT)
                     if low <= active_trade["target"]:
                         pts = round(active_trade["entry"] - active_trade["target"], 1)
                         active_trade["exit_time"] = t_str
@@ -664,30 +674,48 @@ def get_daywise_backtest():
                         net_pts += pts
                         active_trade = None
 
-            if not active_trade and len(trades_today) < 3 and "09:20" <= t_str <= "14:45":
-                for l_70 in levels_70:
-                    if prev_c["close"] <= l_70 and price > l_70:
-                        l_47 = l_70 - 23
-                        tgt = l_70 + 77
-                        active_trade = {
-                            "side": "UPTREND (CALL)",
-                            "entry_time": t_str,
-                            "entry": l_70,
-                            "sl": l_47,
-                            "target": tgt,
-                            "exit_time": "15:25",
-                            "result": "EOD CLOSE",
-                            "pts": 0.0
-                        }
-                        break
+            # 2. Check Entry ONLY with Green/Red Zone + Candle Close or Retest (max 2 quality trades/day)
+            if not active_trade and len(trades_today) < 2 and "09:20" <= t_str <= "14:45":
+                # UPTREND: Must be in GREEN ZONE (price > 9 EMA)
+                if is_green_zone:
+                    for l_70 in levels_70:
+                        # Condition A: Candle breaks & closes above 70 level (e.g. 25270)
+                        breakout_close = (prev_c["close"] <= l_70 and price > l_70)
+                        # Condition B: Candle retests 70 level (low touches <= l_70 and closes > l_70)
+                        retest_bounce = (prev_c["close"] > l_70 and low <= l_70 and price > l_70 and c["close"] >= c["open"])
 
-                if not active_trade:
+                        if breakout_close or retest_bounce:
+                            l_47 = l_70 - 23          # e.g., 25247 (23 pts SL)
+                            tgt = l_70 + 77           # e.g., 25347 (+77 pts Target)
+                            trig_type = "Close Breakout" if breakout_close else "70 Retest"
+                            active_trade = {
+                                "side": "UPTREND (CALL)",
+                                "trigger": trig_type,
+                                "entry_time": t_str,
+                                "entry": l_70,
+                                "sl": l_47,
+                                "target": tgt,
+                                "exit_time": "15:25",
+                                "result": "EOD CLOSE",
+                                "pts": 0.0
+                            }
+                            break
+
+                # DOWNTREND: Must be in RED ZONE (price < 9 EMA)
+                if not active_trade and is_red_zone:
                     for l_47 in levels_47:
-                        if prev_c["close"] >= l_47 and price < l_47:
-                            l_70 = l_47 + 23
-                            tgt = l_47 - 100
+                        # Condition A: Candle breaks & closes below 47 level (e.g. 25247)
+                        breakdown_close = (prev_c["close"] >= l_47 and price < l_47)
+                        # Condition B: Candle retests 47 level from below (high touches >= l_47 and closes < l_47)
+                        retest_reject = (prev_c["close"] < l_47 and high >= l_47 and price < l_47 and c["close"] <= c["open"])
+
+                        if breakdown_close or retest_reject:
+                            l_70 = l_47 + 23          # e.g., 25270 (23 pts SL)
+                            tgt = l_47 - 77           # e.g., 25247 -> 25170 (+77 pts Target = next lower 70 level!)
+                            trig_type = "Close Breakdown" if breakdown_close else "47 Retest"
                             active_trade = {
                                 "side": "DOWNTREND (PUT)",
+                                "trigger": trig_type,
                                 "entry_time": t_str,
                                 "entry": l_47,
                                 "sl": l_70,
@@ -785,7 +813,7 @@ def test_telegram():
     STRATEGY_STATE["alert_logs"].insert(0, {"time": ist_time, "msg": f"{msg}\n({status_txt})", "key": f"TEST_{int(time.time())}"})
     return res
 
-# ==================== 8. PAGE 1: WHITE SCREEN 3-CHART TERMINAL (PER-DAY 4-UP/4-DOWN LEVELS ON ALL 30 DAYS) ====================
+# ==================== 8. PAGE 1: WHITE SCREEN 3-CHART TERMINAL ====================
 TERMINAL_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
@@ -969,9 +997,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
 
             const candleSeries = chart.addCandlestickSeries(cOpts);
 
-            // 19 LineSeries slots for each day's segment (1 Day Open + 9 levels of 47 + 9 levels of 70 = 19 lines per day!)
             const dailySegmentLines = [];
-            // Slot 0: Yellow Dashed Day Open Line
             dailySegmentLines.push(chart.addLineSeries({
                 color: '#eab308',
                 lineWidth: 2,
@@ -980,7 +1006,6 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                 lastValueVisible: false,
                 crosshairMarkerVisible: false
             }));
-            // Slots 1..18: Alternating 47 (Orange) and 70 (Green) Dark Solid Lines
             for (let k = 0; k < 18; k++) {
                 const is70 = (k % 2 === 1);
                 dailySegmentLines.push(chart.addLineSeries({
@@ -1009,7 +1034,6 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
             existingLines.length = 0;
             if (!latestSeg) return;
 
-            // Show clean price badges on right axis ONLY for the latest/current trading day
             existingLines.push(series.createPriceLine({
                 price: latestSeg.open_price,
                 color: 'rgba(234, 179, 8, 0.0)',
@@ -1064,20 +1088,16 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
             chartObj.whiteMask.setData(maskBottom);
             chartObj.candleSeries.setData(cData);
 
-            // Plot EVERY trading day's own 09:15-15:25 4-up / 4-down horizontal line segments with whitespace breaks between days!
             if (segments && segments.length > 0) {
                 const slotData = Array.from({ length: 19 }, () => []);
 
                 segments.forEach(seg => {
-                    // Slot 0: Day Open line from 09:15 to 15:25
                     slotData[0].push({ time: seg.start_time, value: seg.open_price });
                     if (seg.end_time > seg.start_time) {
                         slotData[0].push({ time: seg.end_time, value: seg.open_price });
                     }
-                    // Whitespace break after day end so next day jumps cleanly to new open level!
                     slotData[0].push({ time: seg.end_time + 60 });
 
-                    // Slots 1..18: That day's 4-up and 4-down 47/70 levels
                     for (let idx = 0; idx < 18; idx++) {
                         if (seg.levels[idx]) {
                             const p = seg.levels[idx].price;
@@ -1211,7 +1231,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
 </html>
 """
 
-# ==================== 9. PAGE 2: DAY-WISE LAST 30 DAYS BACKTEST PAGE ====================
+# ==================== 9. PAGE 2: ZONE + RETEST/CLOSE 30-DAY BACKTEST PAGE ====================
 BACKTEST_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
@@ -1238,8 +1258,8 @@ BACKTEST_HTML = r"""<!DOCTYPE html>
 <body>
     <div class="top-bar">
         <div>
-            <h2 style="color:#0369a1; font-size:18px;">📅 HARI 47-70 STRATEGY — 30-DAY CHART BACKTEST REPORT (09:15 TO 15:25 IST)</h2>
-            <p style="font-size:12.5px; color:#475569; margin-top:2px;">Each Day 09:15 Open -> 4-Up / 4-Down 47-70 Levels | Uptrend: Entry 70, SL 47, Target +147 | Downtrend: Entry 47, SL 70, Target -100</p>
+            <h2 style="color:#0369a1; font-size:18px;">📅 HARI 47-70 STRATEGY — 30-DAY ZONE + RETEST/CLOSE BACKTEST (09:15 TO 15:25 IST)</h2>
+            <p style="font-size:12.5px; color:#475569; margin-top:2px;">Green Zone Uptrend: Entry 70, SL 47, Target +77 (e.g. 25270 → 25347) | Red Zone Downtrend: Entry 47, SL 70, Target -77 (e.g. 25247 → 25170)</p>
         </div>
         <a href="/" class="btn-back">⬅️ Back to 3-Charts Terminal</a>
     </div>
@@ -1257,7 +1277,8 @@ BACKTEST_HTML = r"""<!DOCTYPE html>
             <tr>
                 <th>DATE</th>
                 <th>OPEN / CLOSE</th>
-                <th>TREND SIDE</th>
+                <th>TREND ZONE</th>
+                <th>TRIGGER</th>
                 <th>ENTRY TIME</th>
                 <th>ENTRY</th>
                 <th>SL</th>
@@ -1267,7 +1288,7 @@ BACKTEST_HTML = r"""<!DOCTYPE html>
                 <th>POINTS</th>
             </tr>
         </thead>
-        <tbody id="btBody"><tr><td colspan="10">Calculating 30-day 5m chart backtest...</td></tr></tbody>
+        <tbody id="btBody"><tr><td colspan="11">Calculating 30-day Green/Red Zone + Retest backtest...</td></tr></tbody>
     </table>
 
     <script>
@@ -1282,7 +1303,7 @@ BACKTEST_HTML = r"""<!DOCTYPE html>
                 document.getElementById('sPts').innerText = (d.summary.net_pts >= 0 ? '+' : '') + d.summary.net_pts + ' pts';
 
                 if (!d.days || d.days.length === 0) {
-                    document.getElementById('btBody').innerHTML = '<tr><td colspan="10" style="color:#dc2626;">ડેટા લોડ થઈ શક્યો નથી, પેજ રિફ્રેશ કરો.</td></tr>';
+                    document.getElementById('btBody').innerHTML = '<tr><td colspan="11" style="color:#dc2626;">ડેટા લોડ થઈ શક્યો નથી, પેજ રિફ્રેશ કરો.</td></tr>';
                     return;
                 }
 
@@ -1292,7 +1313,7 @@ BACKTEST_HTML = r"""<!DOCTYPE html>
                         rows += `<tr>
                             <td><b>${day.date}</b></td>
                             <td>${day.day_open} → ${day.day_close}</td>
-                            <td colspan="7" style="color:#94a3b8;">આ દિવસે કોઈ 47-70 બ્રેકઆઉટ બન્યો નથી</td>
+                            <td colspan="8" style="color:#94a3b8;">આ દિવસે Zone + 47-70 Retest/Breakout બન્યો નથી</td>
                             <td>0.0</td>
                         </tr>`;
                     } else {
@@ -1303,6 +1324,7 @@ BACKTEST_HTML = r"""<!DOCTYPE html>
                                 <td><b>${day.date}</b></td>
                                 <td>${day.day_open} → ${day.day_close}</td>
                                 <td>${sideBadge}</td>
+                                <td style="color:#475569; font-size:12px;">${t.trigger || 'Breakout'}</td>
                                 <td>${t.entry_time}</td>
                                 <td style="color:#0369a1;"><b>${t.entry}</b></td>
                                 <td style="color:#dc2626;">${t.sl}</td>
@@ -1316,7 +1338,7 @@ BACKTEST_HTML = r"""<!DOCTYPE html>
                 });
                 document.getElementById('btBody').innerHTML = rows;
             } catch (e) {
-                document.getElementById('btBody').innerHTML = '<tr><td colspan="10" style="color:#dc2626;">કનેક્શન એરર, પેજ રિફ્રેશ કરો.</td></tr>';
+                document.getElementById('btBody').innerHTML = '<tr><td colspan="11" style="color:#dc2626;">કનેક્શન એરર, પેજ રિફ્રેશ કરો.</td></tr>';
             }
         }
         loadBacktest();
