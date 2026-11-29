@@ -43,7 +43,6 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INSTRUMENT_CACHE = []
 
 def load_nifty_instruments():
-    """Loads local nfo_instruments.json or auto-fetches live NIFTY OPTIDX tokens from Angel One Scrip Master."""
     global INSTRUMENT_CACHE
     json_path = os.path.join(BASE_DIR, "nfo_instruments.json")
     if os.path.exists(json_path):
@@ -52,29 +51,26 @@ def load_nifty_instruments():
                 data = json.load(f)
                 INSTRUMENT_CACHE = [x for x in data if x.get("name") == "NIFTY" and x.get("instrumenttype") == "OPTIDX"]
                 if INSTRUMENT_CACHE:
-                    print(f"✅ Loaded {len(INSTRUMENT_CACHE)} NIFTY options from local file.")
                     return
         except Exception:
             pass
 
-    # Auto-download from Angel One OpenAPI Scrip Master if local file missing on Render
     try:
         url = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=25) as resp:
             raw_data = json.loads(resp.read().decode("utf-8"))
             INSTRUMENT_CACHE = [x for x in raw_data if x.get("name") == "NIFTY" and x.get("instrumenttype") == "OPTIDX"]
-            print(f"✅ Auto-fetched {len(INSTRUMENT_CACHE)} live NIFTY option tokens from Angel One!")
     except Exception as e:
         print("⚠️ Scrip Master Fetch Error:", e)
 
-# Load instruments at startup
 threading.Thread(target=load_nifty_instruments, daemon=True).start()
 
 CACHE_STORE = {
     "market_data": None,
     "market_time": 0,
-    "last_spot": 25607.20
+    "last_spot": 25607.20,
+    "candle_ltp_cache": {}
 }
 
 # ==================== 2. 47-70 STRATEGY & ALERT STATE ====================
@@ -107,7 +103,6 @@ def _send_telegram_sync(text_msg: str):
 
 def send_telegram_alert(msg: str, unique_key: str = ""):
     ist_time = get_current_ist_time().strftime("%I:%M:%S %p")
-    
     if unique_key and any(x.get("key") == unique_key for x in STRATEGY_STATE["alert_logs"][:15]):
         return
 
@@ -166,10 +161,12 @@ def fetch_angel_market_data(tokens):
         if res and res.get("data") and res["data"].get("fetched"):
             for row in res["data"]["fetched"]:
                 tok = str(row.get("symbolToken") or "")
-                data_dict[tok] = {
-                    "ltp": float(row.get("ltp") or 0.0),
-                    "oi": int(row.get("opnInterest") or 0)
-                }
+                ltp_val = float(row.get("ltp") or 0.0)
+                if ltp_val > 0:
+                    data_dict[tok] = {
+                        "ltp": ltp_val,
+                        "oi": int(row.get("opnInterest") or 0)
+                    }
     except Exception:
         pass
     return data_dict
@@ -205,6 +202,24 @@ def fetch_candle_data_for_token(token, interval_str, exchange="NSE"):
     except Exception:
         pass
     return candles
+
+def get_real_option_ltp(tok, live_quotes, fallback_price):
+    """Gets live LTP from getMarketData, or falls back to real last candle close when market is closed."""
+    if tok in live_quotes and live_quotes[tok]["ltp"] > 0:
+        CACHE_STORE["candle_ltp_cache"][tok] = live_quotes[tok]["ltp"]
+        return live_quotes[tok]["ltp"], live_quotes[tok]["oi"]
+
+    if tok in CACHE_STORE["candle_ltp_cache"]:
+        return CACHE_STORE["candle_ltp_cache"][tok], 0
+
+    if tok:
+        c_data = fetch_candle_data_for_token(tok, "FIFTEEN_MINUTE", "NFO")
+        if c_data:
+            real_close = c_data[-1]["close"]
+            CACHE_STORE["candle_ltp_cache"][tok] = real_close
+            return real_close, 0
+
+    return fallback_price, 0
 
 def calc_ema_series(candles, period=9):
     if not candles: return []
@@ -357,7 +372,7 @@ def evaluate_47_70_engine(spot, atm_strike, chain):
 def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 0, selected_pe_strike: int = 0):
     now = time.time()
     is_default_req = (selected_ce_strike == 0 and selected_pe_strike == 0 and not expiry)
-    if is_default_req and CACHE_STORE["market_data"] and (now - CACHE_STORE["market_time"]) < 2.0:
+    if is_default_req and CACHE_STORE["market_data"] and (now - CACHE_STORE["market_time"]) < 2.5:
         return CACHE_STORE["market_data"]
 
     spot = CACHE_STORE["last_spot"]
@@ -371,17 +386,8 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
 
     interval = TF_MAP.get(tf, "FIVE_MINUTE")
     spot_candles = fetch_candle_data_for_token("99926000", interval, "NSE")
-    if not spot_candles:
-        base_time = int(get_current_ist_time().timestamp()) - 3600 * 5
-        cur = spot - 40.0
-        spot_candles = []
-        for i in range(45):
-            o = cur
-            h = o + 8.0
-            l = o - 6.0
-            c = o + (4.5 if i % 2 == 0 else -3.0)
-            spot_candles.append({"time": base_time + (i * 300), "open": round(o, 2), "high": round(h, 2), "low": round(l, 2), "close": round(c, 2)})
-            cur = c
+    if spot_candles:
+        spot = spot_candles[-1]["close"]
 
     atm_strike = int(round(spot / 50.0) * 50)
     all_expiries = get_all_active_expiries()
@@ -400,16 +406,16 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
     for s in strikes:
         ce_tok = token_map.get(s, {}).get("CE", "")
         pe_tok = token_map.get(s, {}).get("PE", "")
-        ce_d = live_quotes.get(ce_tok, {})
-        pe_d = live_quotes.get(pe_tok, {})
-        ce_ltp = float(ce_d.get("ltp") or max(10.0, round(140.55 - (s - spot) * 0.55, 2)))
-        pe_ltp = float(pe_d.get("ltp") or max(10.0, round(151.55 + (s - spot) * 0.55, 2)))
-        ce_oi = int(ce_d.get("oi") or 450000)
-        pe_oi = int(pe_d.get("oi") or 380000)
+        fb_ce = max(10.0, round(140.55 - (s - spot) * 0.55, 2))
+        fb_pe = max(10.0, round(151.55 + (s - spot) * 0.55, 2))
+
+        ce_ltp, ce_oi = get_real_option_ltp(ce_tok, live_quotes, fb_ce)
+        pe_ltp, pe_oi = get_real_option_ltp(pe_tok, live_quotes, fb_pe)
+
         chain.append({
             "strike": s, "ltp_ce": ce_ltp, "ltp_pe": pe_ltp,
-            "oi_ce_str": f"{round(ce_oi/100000, 2)}L",
-            "oi_pe_str": f"{round(pe_oi/100000, 2)}L",
+            "oi_ce_str": f"{round(ce_oi/100000, 2)}L" if ce_oi > 0 else "--",
+            "oi_pe_str": f"{round(pe_oi/100000, 2)}L" if pe_oi > 0 else "--",
             "is_atm": (s == atm_strike),
             "in_47_350_ce": (47.0 <= ce_ltp <= 350.0),
             "in_47_350_pe": (47.0 <= pe_ltp <= 350.0)
@@ -521,7 +527,7 @@ def test_telegram():
     STRATEGY_STATE["alert_logs"].insert(0, {"time": ist_time, "msg": f"{msg}\n({status_txt})", "key": f"TEST_{int(time.time())}"})
     return res
 
-# ==================== 7. WHITE SCREEN CLEAN UI: 3 CHARTS + EXPIRY + OPTION CHAIN ====================
+# ==================== 7. WHITE SCREEN UI (ALERTS MOVED UP + LARGE FONT) ====================
 TERMINAL_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
@@ -541,33 +547,35 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
 
         .workspace { flex: 1; display: flex; width: 100%; height: calc(100vh - 46px); }
         
-        .charts-column { flex: 7; display: flex; flex-direction: column; gap: 2px; background: #cbd5e1; }
+        .charts-column { flex: 6.8; display: flex; flex-direction: column; gap: 2px; background: #cbd5e1; }
         .spot-card { flex: 5.2; position: relative; background: #ffffff; min-height: 240px; }
         .opt-row { flex: 4.8; display: flex; gap: 2px; background: #cbd5e1; min-height: 210px; }
         .opt-card { flex: 1; position: relative; background: #ffffff; }
         .chart-box { width: 100%; height: 100%; position: absolute; top: 0; left: 0; }
         
-        .chart-lbl { position: absolute; top: 6px; left: 10px; font-size: 11.5px; font-weight: 800; z-index: 10; pointer-events: none; background: rgba(255,255,255,0.92); padding: 3px 8px; border-radius: 4px; border: 1px solid #cbd5e1; box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
+        .chart-lbl { position: absolute; top: 6px; left: 10px; font-size: 11.5px; font-weight: 800; z-index: 10; pointer-events: none; background: rgba(255,255,255,0.92); padding: 3px 8px; border-radius: 4px; border: 1px solid #cbd5e1; }
 
-        .right-panel { flex: 3; min-width: 375px; background: #ffffff; border-left: 1.5px solid #cbd5e1; display: flex; flex-direction: column; overflow: hidden; }
+        .right-panel { flex: 3.2; min-width: 400px; background: #ffffff; border-left: 1.5px solid #cbd5e1; display: flex; flex-direction: column; overflow: hidden; }
         
         .dash-47-70 { padding: 8px; background: #f8fafc; border-bottom: 1.5px solid #cbd5e1; }
-        .dash-title { font-size: 11px; font-weight: 900; color: #b45309; margin-bottom: 5px; display: flex; justify-content: space-between; }
-        .mini-tbl { width: 100%; border-collapse: collapse; font-size: 11px; text-align: center; background: #ffffff; }
-        .mini-tbl th { background: #e2e8f0; color: #334155; padding: 4px; font-size: 10px; font-weight: 800; }
+        .dash-title { font-size: 11.5px; font-weight: 900; color: #b45309; margin-bottom: 5px; display: flex; justify-content: space-between; }
+        .mini-tbl { width: 100%; border-collapse: collapse; font-size: 11.5px; text-align: center; background: #ffffff; }
+        .mini-tbl th { background: #e2e8f0; color: #334155; padding: 4px; font-size: 10.5px; font-weight: 800; }
         .mini-tbl td { padding: 5px 3px; border-bottom: 1px solid #e2e8f0; font-weight: 800; }
 
-        .chain-header { padding: 6px 10px; background: #f1f5f9; font-size: 11px; font-weight: 800; color: #0369a1; display: flex; justify-content: space-between; border-bottom: 1px solid #cbd5e1; }
+        /* TELEGRAM ALERTS MOVED ABOVE OPTION CHAIN WITH LARGE READABLE FONTS */
+        .alert-box { height: 215px; background: #eff6ff; border-bottom: 1.5px solid #93c5fd; padding: 8px 10px; overflow-y: auto; }
+        .alert-hdr { font-size: 12.5px; font-weight: 900; color: #1d4ed8; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; }
+        .alert-item { padding: 7px 9px; margin-bottom: 6px; border-radius: 6px; background: #ffffff; border: 1px solid #bfdbfe; border-left: 4px solid #0284c7; font-size: 13.5px; font-weight: 700; line-height: 1.45; white-space: pre-line; color: #0f172a; box-shadow: 0 1px 2px rgba(0,0,0,0.05); }
+
+        .chain-header { padding: 6px 10px; background: #f1f5f9; font-size: 11.5px; font-weight: 800; color: #0369a1; display: flex; justify-content: space-between; border-bottom: 1px solid #cbd5e1; }
         .chain-scroll { flex: 1; overflow-y: auto; background: #ffffff; }
         .chain-tbl { width: 100%; border-collapse: collapse; font-size: 12px; text-align: center; }
         .chain-tbl th { background: #f8fafc; padding: 6px 2px; color: #475569; position: sticky; top: 0; z-index: 2; border-bottom: 1.5px solid #cbd5e1; font-weight: 800; }
-        .chain-tbl td { padding: 5.5px 2px; border-bottom: 1px solid #f1f5f9; cursor: pointer; }
+        .chain-tbl td { padding: 5px 2px; border-bottom: 1px solid #f1f5f9; cursor: pointer; }
         .chain-tbl tr:hover { background: #e0f2fe; }
         .atm-row { background: #fef3c7 !important; font-weight: 900; border-top: 1.5px solid #f59e0b; border-bottom: 1.5px solid #f59e0b; }
         .in-range-badge { background: #dcfce7; border: 1px solid #86efac; border-radius: 4px; padding: 1px 5px; }
-
-        .alert-box { height: 140px; background: #f8fafc; border-top: 1.5px solid #cbd5e1; padding: 6px 10px; overflow-y: auto; font-size: 11px; }
-        .alert-item { padding: 5px 7px; margin-bottom: 4px; border-radius: 4px; background: #ffffff; border: 1px solid #cbd5e1; border-left: 3.5px solid #0284c7; line-height: 1.35; white-space: pre-line; color: #1e293b; }
     </style>
 </head>
 <body>
@@ -613,6 +621,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
         </div>
 
         <div class="right-panel">
+            <!-- 1. 47-70 LIVE RADAR -->
             <div class="dash-47-70">
                 <div class="dash-title">
                     <span>📊 47-70 LIVE RADAR (47–350 RANGE)</span>
@@ -632,9 +641,19 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                 </table>
             </div>
 
+            <!-- 2. LIVE TELEGRAM & TRADE MESSAGE BOX (MOVED UP + LARGE FONT) -->
+            <div class="alert-box">
+                <div class="alert-hdr">
+                    <span>📲 LIVE TELEGRAM & TRADE ALERTS</span>
+                    <span style="font-size:10.5px; color:#0369a1; background:#dbeafe; padding:2px 6px; border-radius:4px;">70 ઉપર BUY | 47 નીચે SL</span>
+                </div>
+                <div id="alertLogList"><div style="color:#64748b; font-size:13px;">Waiting for 47-70 signal...</div></div>
+            </div>
+
+            <!-- 3. OPTION CHAIN -->
             <div class="chain-header">
                 <span>OPTION CHAIN (ગ્રીન = 47–350 રેન્જ)</span>
-                <span style="font-size:10px; color:#64748b;" id="tokenStatus">Live Feed</span>
+                <span style="font-size:10.5px; color:#475569;" id="tokenStatus">Live Feed</span>
             </div>
             <div class="chain-scroll">
                 <table class="chain-tbl">
@@ -649,11 +668,6 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                     </thead>
                     <tbody id="chainBody"></tbody>
                 </table>
-            </div>
-
-            <div class="alert-box">
-                <div style="font-size:10.5px; font-weight:800; color:#0369a1; margin-bottom:4px;">📲 LIVE MOBILE / TELEGRAM ALERTS LOG:</div>
-                <div id="alertLogList"><div style="color:#64748b;">Waiting for 47-70 signal...</div></div>
             </div>
         </div>
     </div>
@@ -799,21 +813,21 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                         <td style="color:#ea580c;">${d.levels.spot_47}</td>
                         <td style="color:#16a34a;">${d.levels.spot_70}</td>
                         <td>--</td>
-                        <td style="color:#0369a1; font-size:10px;">${d.levels.spot_status}</td>
+                        <td style="color:#0369a1; font-size:10.5px;">${d.levels.spot_status}</td>
                     </tr>
                     <tr>
                         <td style="color:#047857;">${d.active_ce} CE</td>
                         <td style="color:#dc2626;">${d.levels.ce.sl}</td>
                         <td style="color:#16a34a;">${d.levels.ce.lvl_70}</td>
                         <td style="color:#0284c7;">${d.levels.ce.target}</td>
-                        <td style="color:#0f172a; font-size:10px;">${d.levels.ce.status}</td>
+                        <td style="color:#0f172a; font-size:10.5px;">${d.levels.ce.status}</td>
                     </tr>
                     <tr>
                         <td style="color:#be123c;">${d.active_pe} PE</td>
                         <td style="color:#dc2626;">${d.levels.pe.sl}</td>
                         <td style="color:#16a34a;">${d.levels.pe.lvl_70}</td>
                         <td style="color:#0284c7;">${d.levels.pe.target}</td>
-                        <td style="color:#0f172a; font-size:10px;">${d.levels.pe.status}</td>
+                        <td style="color:#0f172a; font-size:10.5px;">${d.levels.pe.status}</td>
                     </tr>
                 `;
 
