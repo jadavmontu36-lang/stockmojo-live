@@ -114,7 +114,7 @@ def send_telegram_alert(msg: str, unique_key: str = ""):
 
     threading.Thread(target=_send_telegram_sync, args=(msg,), daemon=True).start()
 
-# ==================== 3. INSTRUMENT & 30-DAY CHART DATA HELPERS ====================
+# ==================== 3. INSTRUMENT & EXACT IST CANDLE HELPERS ====================
 def parse_expiry_date(e_str):
     if not e_str: return None
     for fmt in ["%d%b%Y", "%d%b%y", "%d-%b-%Y", "%Y-%m-%d"]:
@@ -187,10 +187,14 @@ def fetch_candle_range(token, interval_str, exchange, from_dt, to_dt):
         if data and isinstance(data, dict) and data.get("status") and data.get("data"):
             for row in data["data"]:
                 try:
-                    time_str = row[0][:19]
-                    dt = datetime.datetime.strptime(time_str, "%Y-%m-%dT%H:%M:%S")
+                    raw_ts = str(row[0])[:19]
+                    dt_naive = datetime.datetime.strptime(raw_ts, "%Y-%m-%dT%H:%M:%S")
+                    ts_epoch = int((dt_naive - datetime.datetime(1970, 1, 1)).total_seconds())
                     candles.append({
-                        "time": int(dt.timestamp()),
+                        "time": ts_epoch,
+                        "ist_date": dt_naive.strftime("%Y-%m-%d"),
+                        "disp_date": dt_naive.strftime("%d-%m-%Y"),
+                        "ist_time": dt_naive.strftime("%H:%M"),
                         "open": float(row[1]),
                         "high": float(row[2]),
                         "low": float(row[3]),
@@ -203,7 +207,6 @@ def fetch_candle_range(token, interval_str, exchange, from_dt, to_dt):
     return candles
 
 def fetch_30day_candles_for_token(token, interval_str="FIVE_MINUTE", exchange="NSE"):
-    """Fetches full 30 days of historical candles in 3 fast 10-day chunks so charts & backtest both have full 30-day history."""
     ist_now = get_current_ist_time()
     all_candles = []
     for chunk_idx in range(3):
@@ -222,7 +225,6 @@ def fetch_30day_candles_for_token(token, interval_str="FIVE_MINUTE", exchange="N
 
 def get_spot_30d_candles(interval_str="FIVE_MINUTE"):
     now = time.time()
-    # Refresh 30-day historical cache every 60 seconds, while updating latest candle live
     if interval_str == "FIVE_MINUTE" and CACHE_STORE["spot_30d_candles"] and (now - CACHE_STORE["spot_30d_time"]) < 60:
         recent = fetch_candle_range("99926000", interval_str, "NSE", get_current_ist_time() - datetime.timedelta(days=2), get_current_ist_time())
         if recent:
@@ -269,15 +271,14 @@ def calc_ema_series(candles, period=9):
 def get_latest_day_open(candles, fallback_price):
     if not candles:
         return fallback_price
-    last_day_str = (datetime.datetime.utcfromtimestamp(candles[-1]["time"]) + datetime.timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d")
+    last_day = candles[-1]["ist_date"]
     for c in candles:
-        c_date = (datetime.datetime.utcfromtimestamp(c["time"]) + datetime.timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d")
-        if c_date == last_day_str:
+        if c["ist_date"] == last_day:
             return c["open"]
     return candles[-1]["open"]
 
-def generate_4up_4down_levels(ref_price):
-    base_100 = math.floor(ref_price / 100.0) * 100
+def generate_4up_4down_levels(day_open_price):
+    base_100 = math.floor(day_open_price / 100.0) * 100
     levels = []
     for i in range(-4, 5):
         b = base_100 + (i * 100)
@@ -288,6 +289,33 @@ def generate_4up_4down_levels(ref_price):
         if lvl_70 > 0:
             levels.append({"price": lvl_70, "type": "70", "is_current_slab": (i == 0)})
     return levels
+
+def build_per_day_segments(candles):
+    """For EVERY trading day in the 30-day chart, builds that day's Open + 4-Up & 4-Down (47/70) levels from 09:15 to 15:25."""
+    if not candles:
+        return []
+    days_grouped = {}
+    for c in candles:
+        d_key = c.get("ist_date", "")
+        days_grouped.setdefault(d_key, []).append(c)
+
+    segments = []
+    for d_key in sorted(days_grouped.keys()):
+        d_candles = days_grouped[d_key]
+        if not d_candles:
+            continue
+        start_time = d_candles[0]["time"]
+        end_time = d_candles[-1]["time"]
+        d_open = d_candles[0]["open"]
+        grid = generate_4up_4down_levels(d_open)
+        segments.append({
+            "date": d_key,
+            "start_time": start_time,
+            "end_time": end_time,
+            "open_price": d_open,
+            "levels": grid
+        })
+    return segments
 
 # ==================== 4. ENGLISH LEVELS + GUJARATI EXPLANATION ENGINE ====================
 def evaluate_47_70_engine(spot, spot_ema_val, atm_strike, chain):
@@ -431,7 +459,7 @@ def evaluate_47_70_engine(spot, spot_ema_val, atm_strike, chain):
 
     return best_ce["strike"], best_pe["strike"], ce_info, pe_info
 
-# ==================== 5. MAIN API ENDPOINT (FULL 30 DAYS ON CHARTS) ====================
+# ==================== 5. MAIN API ENDPOINT ====================
 @app.get("/api/market_data")
 def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 0, selected_pe_strike: int = 0):
     now = time.time()
@@ -500,10 +528,10 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
 
     if not ce_candles:
         base_c = next((r["ltp_ce"] for r in chain if r["strike"] == active_ce), 140.55)
-        ce_candles = [{"time": c["time"], "open": round(max(5.0, base_c + (c["open"] - spot)*0.55), 2), "high": round(max(5.0, base_c + (c["high"] - spot)*0.55), 2), "low": round(max(5.0, base_c + (c["low"] - spot)*0.55), 2), "close": round(max(5.0, base_c + (c["close"] - spot)*0.55), 2)} for c in spot_candles]
+        ce_candles = [{"time": c["time"], "ist_date": c["ist_date"], "open": round(max(5.0, base_c + (c["open"] - spot)*0.55), 2), "high": round(max(5.0, base_c + (c["high"] - spot)*0.55), 2), "low": round(max(5.0, base_c + (c["low"] - spot)*0.55), 2), "close": round(max(5.0, base_c + (c["close"] - spot)*0.55), 2)} for c in spot_candles]
     if not pe_candles:
         base_p = next((r["ltp_pe"] for r in chain if r["strike"] == active_pe), 151.55)
-        pe_candles = [{"time": c["time"], "open": round(max(5.0, base_p - (c["open"] - spot)*0.55), 2), "high": round(max(5.0, base_p - (c["low"] - spot)*0.55), 2), "low": round(max(5.0, base_p - (c["high"] - spot)*0.55), 2), "close": round(max(5.0, base_p - (c["close"] - spot)*0.55), 2)} for c in spot_candles]
+        pe_candles = [{"time": c["time"], "ist_date": c["ist_date"], "open": round(max(5.0, base_p - (c["open"] - spot)*0.55), 2), "high": round(max(5.0, base_p - (c["low"] - spot)*0.55), 2), "low": round(max(5.0, base_p - (c["high"] - spot)*0.55), 2), "close": round(max(5.0, base_p - (c["close"] - spot)*0.55), 2)} for c in spot_candles]
 
     spot_open = get_latest_day_open(spot_candles, spot)
     ce_open = get_latest_day_open(ce_candles, ce_candles[-1]["close"])
@@ -528,10 +556,10 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
         "pe_candles": pe_candles,
         "pe_ema9": calc_ema_series(pe_candles, 9),
         "chain": chain,
-        "grid_levels": {
-            "spot": generate_4up_4down_levels(spot_open),
-            "ce": generate_4up_4down_levels(ce_candles[-1]["close"]),
-            "pe": generate_4up_4down_levels(pe_candles[-1]["close"])
+        "day_segments": {
+            "spot": build_per_day_segments(spot_candles),
+            "ce": build_per_day_segments(ce_candles),
+            "pe": build_per_day_segments(pe_candles)
         },
         "levels": {
             "spot_47": s_base + 47,
@@ -548,23 +576,18 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
         CACHE_STORE["market_time"] = now
     return result
 
-# ==================== 6. CHART-BASED 30-DAY BACKTEST ENGINE (USES SAME 30D CHART CANDLES) ====================
+# ==================== 6. EXACT 09:15-15:25 IST 30-DAY BACKTEST ENGINE ====================
 @app.get("/api/backtest_data")
 def get_daywise_backtest():
-    # Directly uses the exact same 30-day 5m Spot candles loaded for the main chart!
     candles = get_spot_30d_candles("FIVE_MINUTE")
     if not candles:
         return {"days": [], "summary": {"total_days": 0, "total_trades": 0, "hits": 0, "sls": 0, "win_rate": 0, "net_pts": 0}}
 
     days_map = {}
     for c in candles:
-        dt_ist = datetime.datetime.utcfromtimestamp(c["time"]) + datetime.timedelta(hours=5, minutes=30)
-        d_str = dt_ist.strftime("%d-%m-%Y")
-        sort_key = dt_ist.strftime("%Y-%m-%d")
-        t_str = dt_ist.strftime("%H:%M")
-        c_copy = dict(c)
-        c_copy["ist_time"] = t_str
-        days_map.setdefault(sort_key, {"disp_date": d_str, "candles": []})["candles"].append(c_copy)
+        sort_key = c["ist_date"]
+        disp_date = c["disp_date"]
+        days_map.setdefault(sort_key, {"disp_date": disp_date, "candles": []})["candles"].append(c)
 
     day_results = []
     total_trades = 0
@@ -581,10 +604,17 @@ def get_daywise_backtest():
         day_open = day_candles[0]["open"]
         day_close = day_candles[-1]["close"]
 
+        # That day's 4 levels UP and 4 levels DOWN from Day Open (09:15 IST)
+        day_grid = generate_4up_4down_levels(day_open)
+        levels_70 = [x["price"] for x in day_grid if x["type"] == "70"]
+        levels_47 = [x["price"] for x in day_grid if x["type"] == "47"]
+
         active_trade = None
         trades_today = []
 
-        for c in day_candles[1:]:
+        for idx in range(1, len(day_candles)):
+            c = day_candles[idx]
+            prev_c = day_candles[idx - 1]
             price = c["close"]
             high = c["high"]
             low = c["low"]
@@ -634,33 +664,39 @@ def get_daywise_backtest():
                         net_pts += pts
                         active_trade = None
 
-            if not active_trade and len(trades_today) < 2 and t_str < "15:00":
-                cur_b = math.floor(price / 100.0) * 100
-                l_47 = cur_b + 47
-                l_70 = cur_b + 70
+            if not active_trade and len(trades_today) < 3 and "09:20" <= t_str <= "14:45":
+                for l_70 in levels_70:
+                    if prev_c["close"] <= l_70 and price > l_70:
+                        l_47 = l_70 - 23
+                        tgt = l_70 + 77
+                        active_trade = {
+                            "side": "UPTREND (CALL)",
+                            "entry_time": t_str,
+                            "entry": l_70,
+                            "sl": l_47,
+                            "target": tgt,
+                            "exit_time": "15:25",
+                            "result": "EOD CLOSE",
+                            "pts": 0.0
+                        }
+                        break
 
-                if c["open"] <= l_70 and price > l_70:
-                    active_trade = {
-                        "side": "UPTREND (CALL)",
-                        "entry_time": t_str,
-                        "entry": l_70,
-                        "sl": l_47,
-                        "target": cur_b + 147,
-                        "exit_time": "15:25",
-                        "result": "EOD CLOSE",
-                        "pts": 0.0
-                    }
-                elif c["open"] >= l_47 and price < l_47:
-                    active_trade = {
-                        "side": "DOWNTREND (PUT)",
-                        "entry_time": t_str,
-                        "entry": l_47,
-                        "sl": l_70,
-                        "target": cur_b - 53,
-                        "exit_time": "15:25",
-                        "result": "EOD CLOSE",
-                        "pts": 0.0
-                    }
+                if not active_trade:
+                    for l_47 in levels_47:
+                        if prev_c["close"] >= l_47 and price < l_47:
+                            l_70 = l_47 + 23
+                            tgt = l_47 - 100
+                            active_trade = {
+                                "side": "DOWNTREND (PUT)",
+                                "entry_time": t_str,
+                                "entry": l_47,
+                                "sl": l_70,
+                                "target": tgt,
+                                "exit_time": "15:25",
+                                "result": "EOD CLOSE",
+                                "pts": 0.0
+                            }
+                            break
 
         if active_trade:
             if active_trade["side"] == "UPTREND (CALL)":
@@ -669,6 +705,10 @@ def get_daywise_backtest():
                 active_trade["pts"] = round(active_trade["entry"] - day_close, 1)
             trades_today.append(active_trade)
             total_trades += 1
+            if active_trade["pts"] > 0:
+                total_hits += 1
+            else:
+                total_sls += 1
             net_pts += active_trade["pts"]
 
         day_results.append({
@@ -745,11 +785,11 @@ def test_telegram():
     STRATEGY_STATE["alert_logs"].insert(0, {"time": ist_time, "msg": f"{msg}\n({status_txt})", "key": f"TEST_{int(time.time())}"})
     return res
 
-# ==================== 8. PAGE 1: WHITE SCREEN 3-CHART TERMINAL (30-DAY HISTORY + PURE ZONE ONLY) ====================
+# ==================== 8. PAGE 1: WHITE SCREEN 3-CHART TERMINAL (PER-DAY 4-UP/4-DOWN LEVELS ON ALL 30 DAYS) ====================
 TERMINAL_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
-    <title>Hari 47-70 Master Terminal (30-Day Charts + Pure Zone)</title>
+    <title>Hari 47-70 Master Terminal (Every Day 4-Up / 4-Down Levels)</title>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
@@ -823,7 +863,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
     <div class="workspace">
         <div class="charts-column">
             <div class="spot-card">
-                <div class="chart-lbl" id="lbl_spot" style="color:#0369a1;">NIFTY 50 SPOT (30 DAYS HISTORY) • PURE TREND ZONE + DARK 47/70 LINES</div>
+                <div class="chart-lbl" id="lbl_spot" style="color:#0369a1;">NIFTY 50 SPOT (30 DAYS) • EVERY DAY 09:15 OPEN -> 4-UP & 4-DOWN (47/70)</div>
                 <div id="chart_spot" class="chart-box"></div>
             </div>
             <div class="opt-row">
@@ -897,30 +937,27 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
         };
         const cOpts = { upColor: '#16a34a', downColor: '#dc2626', borderUpColor: '#16a34a', borderDownColor: '#dc2626', wickUpColor: '#16a34a', wickDownColor: '#dc2626' };
 
-        function createChartWithPureZoneOnly(containerId) {
+        function createChartWithDailyLevels(containerId) {
             const chart = LightweightCharts.createChart(document.getElementById(containerId), tvOpts);
             
-            // Pure Green Shaded Zone (No visible EMA line)
             const greenFill = chart.addAreaSeries({
-                topColor: 'rgba(22, 163, 74, 0.32)',
-                bottomColor: 'rgba(22, 163, 74, 0.32)',
+                topColor: 'rgba(22, 163, 74, 0.30)',
+                bottomColor: 'rgba(22, 163, 74, 0.30)',
                 lineColor: 'rgba(22, 163, 74, 0.0)',
                 lineWidth: 0,
                 priceLineVisible: false,
                 lastValueVisible: false
             });
 
-            // Pure Red Shaded Zone (No visible EMA line)
             const redFill = chart.addAreaSeries({
-                topColor: 'rgba(220, 38, 38, 0.32)',
-                bottomColor: 'rgba(220, 38, 38, 0.32)',
+                topColor: 'rgba(220, 38, 38, 0.30)',
+                bottomColor: 'rgba(220, 38, 38, 0.30)',
                 lineColor: 'rgba(220, 38, 38, 0.0)',
                 lineWidth: 0,
                 priceLineVisible: false,
                 lastValueVisible: false
             });
 
-            // White Bottom Mask (hides EMA line and keeps ONLY the shaded zone)
             const whiteMask = chart.addAreaSeries({
                 topColor: '#ffffff',
                 bottomColor: '#ffffff',
@@ -932,71 +969,79 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
 
             const candleSeries = chart.addCandlestickSeries(cOpts);
 
-            return { chart, candleSeries, greenFill, redFill, whiteMask };
+            // 19 LineSeries slots for each day's segment (1 Day Open + 9 levels of 47 + 9 levels of 70 = 19 lines per day!)
+            const dailySegmentLines = [];
+            // Slot 0: Yellow Dashed Day Open Line
+            dailySegmentLines.push(chart.addLineSeries({
+                color: '#eab308',
+                lineWidth: 2,
+                lineStyle: LightweightCharts.LineStyle.Dashed,
+                priceLineVisible: false,
+                lastValueVisible: false,
+                crosshairMarkerVisible: false
+            }));
+            // Slots 1..18: Alternating 47 (Orange) and 70 (Green) Dark Solid Lines
+            for (let k = 0; k < 18; k++) {
+                const is70 = (k % 2 === 1);
+                dailySegmentLines.push(chart.addLineSeries({
+                    color: is70 ? '#15803d' : '#ea580c',
+                    lineWidth: 1.5,
+                    lineStyle: LightweightCharts.LineStyle.Solid,
+                    priceLineVisible: false,
+                    lastValueVisible: false,
+                    crosshairMarkerVisible: false
+                }));
+            }
+
+            return { chart, candleSeries, greenFill, redFill, whiteMask, dailySegmentLines };
         }
 
-        const spotObj = createChartWithPureZoneOnly('chart_spot');
-        const ceObj = createChartWithPureZoneOnly('chart_ce');
-        const peObj = createChartWithPureZoneOnly('chart_pe');
+        const spotObj = createChartWithDailyLevels('chart_spot');
+        const ceObj = createChartWithDailyLevels('chart_ce');
+        const peObj = createChartWithDailyLevels('chart_pe');
 
-        let sLines = [], ceLines = [], peLines = [];
+        let sLatestLines = [], ceLatestLines = [], peLatestLines = [];
         let selectedCE = 0, selectedPE = 0;
         let expiryInitialized = false;
 
-        function buildDarkGridLines(gridArr, dayOpenPrice, activeTarget = 0) {
-            let lines = [];
-            if (dayOpenPrice && dayOpenPrice > 0) {
-                lines.push({
-                    price: dayOpenPrice,
-                    color: '#eab308',
-                    width: 2,
-                    style: LightweightCharts.LineStyle.Dashed,
-                    title: 'OPEN ' + dayOpenPrice.toFixed(1)
-                });
-            }
-            if (activeTarget && activeTarget > 0) {
-                lines.push({
-                    price: activeTarget,
-                    color: '#0369a1',
-                    width: 2,
-                    style: LightweightCharts.LineStyle.Solid,
-                    title: 'TGT ' + activeTarget
-                });
-            }
-            if (gridArr) {
-                gridArr.forEach(lvl => {
-                    const is70 = lvl.type === '70';
-                    lines.push({
-                        price: lvl.price,
-                        color: is70 ? '#15803d' : '#ea580c',
-                        width: 2,
-                        style: LightweightCharts.LineStyle.Solid,
-                        title: String(lvl.price)
-                    });
-                });
-            }
-            return lines;
-        }
-
-        function updatePriceLines(series, existingLines, levelsList) {
+        function updateLatestAxisBadges(series, existingLines, latestSeg, activeTarget = 0) {
             existingLines.forEach(l => series.removePriceLine(l));
             existingLines.length = 0;
-            levelsList.forEach(lvl => {
+            if (!latestSeg) return;
+
+            // Show clean price badges on right axis ONLY for the latest/current trading day
+            existingLines.push(series.createPriceLine({
+                price: latestSeg.open_price,
+                color: 'rgba(234, 179, 8, 0.0)',
+                lineWidth: 1,
+                axisLabelVisible: true,
+                title: 'OPEN'
+            }));
+            if (activeTarget && activeTarget > 0) {
+                existingLines.push(series.createPriceLine({
+                    price: activeTarget,
+                    color: '#0369a1',
+                    lineWidth: 2,
+                    lineStyle: LightweightCharts.LineStyle.Solid,
+                    axisLabelVisible: true,
+                    title: 'TGT'
+                }));
+            }
+            latestSeg.levels.forEach(lvl => {
                 existingLines.push(series.createPriceLine({
                     price: lvl.price,
-                    color: lvl.color,
-                    lineWidth: lvl.width || 2,
-                    lineStyle: lvl.style,
+                    color: 'rgba(0,0,0,0)',
+                    lineWidth: 1,
                     axisLabelVisible: true,
-                    title: lvl.title
+                    title: lvl.type
                 }));
             });
         }
 
-        function renderPureZoneChart(chartObj, candles, ema9, gridLines) {
+        function renderDailySegmentedChart(chartObj, candles, ema9, segments, latestLinesArr, activeTarget = 0) {
             if (!candles || candles.length === 0) return;
-            const cData = candles.map(c => ({ time: c.time + 19800, open: c.open, high: c.high, low: c.low, close: c.close }));
-            const eData = ema9.map(e => ({ time: e.time + 19800, value: e.value }));
+            const cData = candles.map(c => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close }));
+            const eData = ema9.map(e => ({ time: e.time, value: e.value }));
 
             const greenTop = [];
             const redTop = [];
@@ -1018,7 +1063,39 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
             chartObj.redFill.setData(redTop);
             chartObj.whiteMask.setData(maskBottom);
             chartObj.candleSeries.setData(cData);
-            updatePriceLines(chartObj.candleSeries, chartObj === spotObj ? sLines : (chartObj === ceObj ? ceLines : peLines), gridLines);
+
+            // Plot EVERY trading day's own 09:15-15:25 4-up / 4-down horizontal line segments with whitespace breaks between days!
+            if (segments && segments.length > 0) {
+                const slotData = Array.from({ length: 19 }, () => []);
+
+                segments.forEach(seg => {
+                    // Slot 0: Day Open line from 09:15 to 15:25
+                    slotData[0].push({ time: seg.start_time, value: seg.open_price });
+                    if (seg.end_time > seg.start_time) {
+                        slotData[0].push({ time: seg.end_time, value: seg.open_price });
+                    }
+                    // Whitespace break after day end so next day jumps cleanly to new open level!
+                    slotData[0].push({ time: seg.end_time + 60 });
+
+                    // Slots 1..18: That day's 4-up and 4-down 47/70 levels
+                    for (let idx = 0; idx < 18; idx++) {
+                        if (seg.levels[idx]) {
+                            const p = seg.levels[idx].price;
+                            slotData[idx + 1].push({ time: seg.start_time, value: p });
+                            if (seg.end_time > seg.start_time) {
+                                slotData[idx + 1].push({ time: seg.end_time, value: p });
+                            }
+                            slotData[idx + 1].push({ time: seg.end_time + 60 });
+                        }
+                    }
+                });
+
+                for (let s = 0; s < 19; s++) {
+                    chartObj.dailySegmentLines[s].setData(slotData[s]);
+                }
+
+                updateLatestAxisBadges(chartObj.candleSeries, latestLinesArr, segments[segments.length - 1], activeTarget);
+            }
         }
 
         function clickStrike(stk) { selectedCE = stk; selectedPE = stk; fetchTerminal(true); }
@@ -1052,27 +1129,26 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                     expiryInitialized = true;
                 }
 
-                renderPureZoneChart(spotObj, d.candles, d.spot_ema9, buildDarkGridLines(d.grid_levels.spot, d.spot_open, 0));
+                renderDailySegmentedChart(spotObj, d.candles, d.spot_ema9, d.day_segments.spot, sLatestLines, 0);
 
                 if (d.ce_candles && d.ce_candles.length > 0) {
                     const lastCe = d.ce_candles[d.ce_candles.length - 1].close;
                     document.getElementById('lbl_ce').innerText = `CALL: ${d.active_ce} CE (₹${lastCe}) • ${d.levels.ce.status}`;
-                    renderPureZoneChart(ceObj, d.ce_candles, d.ce_ema9, buildDarkGridLines(d.grid_levels.ce, d.ce_open, d.levels.ce.target));
+                    renderDailySegmentedChart(ceObj, d.ce_candles, d.ce_ema9, d.day_segments.ce, ceLatestLines, d.levels.ce.target);
                 }
 
                 if (d.pe_candles && d.pe_candles.length > 0) {
                     const lastPe = d.pe_candles[d.pe_candles.length - 1].close;
                     document.getElementById('lbl_pe').innerText = `PUT: ${d.active_pe} PE (₹${lastPe}) • ${d.levels.pe.status}`;
-                    renderPureZoneChart(peObj, d.pe_candles, d.pe_ema9, buildDarkGridLines(d.grid_levels.pe, d.pe_open, d.levels.pe.target));
+                    renderDailySegmentedChart(peObj, d.pe_candles, d.pe_ema9, d.day_segments.pe, peLatestLines, d.levels.pe.target);
                 }
 
                 if (fit) {
-                    // Show latest 90 bars clearly on initial load while keeping full 30 days scrollable on left!
                     const totalBars = d.candles ? d.candles.length : 0;
-                    if (totalBars > 90) {
-                        spotObj.chart.timeScale().setVisibleLogicalRange({ from: totalBars - 90, to: totalBars + 3 });
-                        ceObj.chart.timeScale().setVisibleLogicalRange({ from: totalBars - 90, to: totalBars + 3 });
-                        peObj.chart.timeScale().setVisibleLogicalRange({ from: totalBars - 90, to: totalBars + 3 });
+                    if (totalBars > 85) {
+                        spotObj.chart.timeScale().setVisibleLogicalRange({ from: totalBars - 85, to: totalBars + 3 });
+                        ceObj.chart.timeScale().setVisibleLogicalRange({ from: totalBars - 85, to: totalBars + 3 });
+                        peObj.chart.timeScale().setVisibleLogicalRange({ from: totalBars - 85, to: totalBars + 3 });
                     } else {
                         spotObj.chart.timeScale().fitContent();
                         ceObj.chart.timeScale().fitContent();
@@ -1162,8 +1238,8 @@ BACKTEST_HTML = r"""<!DOCTYPE html>
 <body>
     <div class="top-bar">
         <div>
-            <h2 style="color:#0369a1; font-size:18px;">📅 HARI 47-70 STRATEGY — 30-DAY CHART BACKTEST REPORT (5M OPEN TO CLOSE)</h2>
-            <p style="font-size:12.5px; color:#475569; margin-top:2px;">Uptrend: Entry 70, SL 47, Target +147 | Downtrend: Entry 47, SL 70, Target -53</p>
+            <h2 style="color:#0369a1; font-size:18px;">📅 HARI 47-70 STRATEGY — 30-DAY CHART BACKTEST REPORT (09:15 TO 15:25 IST)</h2>
+            <p style="font-size:12.5px; color:#475569; margin-top:2px;">Each Day 09:15 Open -> 4-Up / 4-Down 47-70 Levels | Uptrend: Entry 70, SL 47, Target +147 | Downtrend: Entry 47, SL 70, Target -100</p>
         </div>
         <a href="/" class="btn-back">⬅️ Back to 3-Charts Terminal</a>
     </div>
