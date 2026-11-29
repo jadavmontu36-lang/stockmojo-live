@@ -71,8 +71,8 @@ CACHE_STORE = {
     "market_time": 0,
     "last_spot": 25607.20,
     "candle_ltp_cache": {},
-    "backtest_cache": None,
-    "backtest_time": 0
+    "spot_30d_candles": [],
+    "spot_30d_time": 0
 }
 
 # ==================== 2. 47-70 STRATEGY & ALERT STATE ====================
@@ -114,7 +114,7 @@ def send_telegram_alert(msg: str, unique_key: str = ""):
 
     threading.Thread(target=_send_telegram_sync, args=(msg,), daemon=True).start()
 
-# ==================== 3. INSTRUMENT & MARKET DATA HELPERS ====================
+# ==================== 3. INSTRUMENT & 30-DAY CHART DATA HELPERS ====================
 def parse_expiry_date(e_str):
     if not e_str: return None
     for fmt in ["%d%b%Y", "%d%b%y", "%d-%b-%Y", "%Y-%m-%d"]:
@@ -202,9 +202,41 @@ def fetch_candle_range(token, interval_str, exchange, from_dt, to_dt):
         pass
     return candles
 
-def fetch_candle_data_for_token(token, interval_str, exchange="NSE", days_back=4):
+def fetch_30day_candles_for_token(token, interval_str="FIVE_MINUTE", exchange="NSE"):
+    """Fetches full 30 days of historical candles in 3 fast 10-day chunks so charts & backtest both have full 30-day history."""
     ist_now = get_current_ist_time()
-    return fetch_candle_range(token, interval_str, exchange, ist_now - datetime.timedelta(days=days_back), ist_now)
+    all_candles = []
+    for chunk_idx in range(3):
+        end_dt = ist_now - datetime.timedelta(days=chunk_idx * 10)
+        start_dt = ist_now - datetime.timedelta(days=(chunk_idx + 1) * 10)
+        part = fetch_candle_range(token, interval_str, exchange, start_dt, end_dt)
+        if part:
+            all_candles.extend(part)
+        time.sleep(0.25)
+
+    if not all_candles:
+        all_candles = fetch_candle_range(token, interval_str, exchange, ist_now - datetime.timedelta(days=15), ist_now)
+
+    unique_map = {c["time"]: c for c in all_candles}
+    return [unique_map[k] for k in sorted(unique_map.keys())]
+
+def get_spot_30d_candles(interval_str="FIVE_MINUTE"):
+    now = time.time()
+    # Refresh 30-day historical cache every 60 seconds, while updating latest candle live
+    if interval_str == "FIVE_MINUTE" and CACHE_STORE["spot_30d_candles"] and (now - CACHE_STORE["spot_30d_time"]) < 60:
+        recent = fetch_candle_range("99926000", interval_str, "NSE", get_current_ist_time() - datetime.timedelta(days=2), get_current_ist_time())
+        if recent:
+            merged = {c["time"]: c for c in CACHE_STORE["spot_30d_candles"]}
+            for r in recent:
+                merged[r["time"]] = r
+            CACHE_STORE["spot_30d_candles"] = [merged[k] for k in sorted(merged.keys())]
+        return CACHE_STORE["spot_30d_candles"]
+
+    candles = fetch_30day_candles_for_token("99926000", interval_str, "NSE")
+    if candles and interval_str == "FIVE_MINUTE":
+        CACHE_STORE["spot_30d_candles"] = candles
+        CACHE_STORE["spot_30d_time"] = now
+    return candles
 
 def get_real_option_ltp(tok, live_quotes, fallback_price):
     if tok in live_quotes and live_quotes[tok]["ltp"] > 0:
@@ -215,7 +247,8 @@ def get_real_option_ltp(tok, live_quotes, fallback_price):
         return CACHE_STORE["candle_ltp_cache"][tok], 0
 
     if tok:
-        c_data = fetch_candle_data_for_token(tok, "FIFTEEN_MINUTE", "NFO", days_back=4)
+        ist_now = get_current_ist_time()
+        c_data = fetch_candle_range(tok, "FIFTEEN_MINUTE", "NFO", ist_now - datetime.timedelta(days=5), ist_now)
         if c_data:
             real_close = c_data[-1]["close"]
             CACHE_STORE["candle_ltp_cache"][tok] = real_close
@@ -233,20 +266,15 @@ def calc_ema_series(candles, period=9):
         ema_list.append({"time": c["time"], "value": round(ema, 2)})
     return ema_list
 
-def get_today_open_price(candles, fallback_price):
+def get_latest_day_open(candles, fallback_price):
     if not candles:
         return fallback_price
-    ist_today_str = get_current_ist_time().strftime("%Y-%m-%d")
-    for c in candles:
-        c_date = (datetime.datetime.utcfromtimestamp(c["time"]) + datetime.timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d")
-        if c_date == ist_today_str:
-            return c["open"]
     last_day_str = (datetime.datetime.utcfromtimestamp(candles[-1]["time"]) + datetime.timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d")
     for c in candles:
         c_date = (datetime.datetime.utcfromtimestamp(c["time"]) + datetime.timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d")
         if c_date == last_day_str:
             return c["open"]
-    return candles[0]["open"]
+    return candles[-1]["open"]
 
 def generate_4up_4down_levels(ref_price):
     base_100 = math.floor(ref_price / 100.0) * 100
@@ -403,11 +431,11 @@ def evaluate_47_70_engine(spot, spot_ema_val, atm_strike, chain):
 
     return best_ce["strike"], best_pe["strike"], ce_info, pe_info
 
-# ==================== 5. MAIN API ENDPOINT ====================
+# ==================== 5. MAIN API ENDPOINT (FULL 30 DAYS ON CHARTS) ====================
 @app.get("/api/market_data")
 def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 0, selected_pe_strike: int = 0):
     now = time.time()
-    is_default_req = (selected_ce_strike == 0 and selected_pe_strike == 0 and not expiry)
+    is_default_req = (selected_ce_strike == 0 and selected_pe_strike == 0 and not expiry and tf == "5m")
     if is_default_req and CACHE_STORE["market_data"] and (now - CACHE_STORE["market_time"]) < 2.5:
         return CACHE_STORE["market_data"]
 
@@ -421,7 +449,7 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
         pass
 
     interval = TF_MAP.get(tf, "FIVE_MINUTE")
-    spot_candles = fetch_candle_data_for_token("99926000", interval, "NSE", days_back=4)
+    spot_candles = get_spot_30d_candles(interval)
     if spot_candles:
         spot = spot_candles[-1]["close"]
 
@@ -467,8 +495,8 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
 
     ce_token = token_map.get(active_ce, {}).get("CE", "")
     pe_token = token_map.get(active_pe, {}).get("PE", "")
-    ce_candles = fetch_candle_data_for_token(ce_token, interval, "NFO", days_back=4) if ce_token else []
-    pe_candles = fetch_candle_data_for_token(pe_token, interval, "NFO", days_back=4) if pe_token else []
+    ce_candles = fetch_30day_candles_for_token(ce_token, interval, "NFO") if ce_token else []
+    pe_candles = fetch_30day_candles_for_token(pe_token, interval, "NFO") if pe_token else []
 
     if not ce_candles:
         base_c = next((r["ltp_ce"] for r in chain if r["strike"] == active_ce), 140.55)
@@ -477,9 +505,9 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
         base_p = next((r["ltp_pe"] for r in chain if r["strike"] == active_pe), 151.55)
         pe_candles = [{"time": c["time"], "open": round(max(5.0, base_p - (c["open"] - spot)*0.55), 2), "high": round(max(5.0, base_p - (c["low"] - spot)*0.55), 2), "low": round(max(5.0, base_p - (c["high"] - spot)*0.55), 2), "close": round(max(5.0, base_p - (c["close"] - spot)*0.55), 2)} for c in spot_candles]
 
-    spot_open = get_today_open_price(spot_candles, spot)
-    ce_open = get_today_open_price(ce_candles, ce_candles[-1]["close"])
-    pe_open = get_today_open_price(pe_candles, pe_candles[-1]["close"])
+    spot_open = get_latest_day_open(spot_candles, spot)
+    ce_open = get_latest_day_open(ce_candles, ce_candles[-1]["close"])
+    pe_open = get_latest_day_open(pe_candles, pe_candles[-1]["close"])
 
     s_base = math.floor(spot / 100.0) * 100
     result = {
@@ -520,179 +548,148 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
         CACHE_STORE["market_time"] = now
     return result
 
-# ==================== 6. ROCK-SOLID 30-DAY BACKTEST ENGINE (ZERO ERROR GUARANTEE) ====================
+# ==================== 6. CHART-BASED 30-DAY BACKTEST ENGINE (USES SAME 30D CHART CANDLES) ====================
 @app.get("/api/backtest_data")
 def get_daywise_backtest():
-    try:
-        now = time.time()
-        if CACHE_STORE["backtest_data"] and (now - CACHE_STORE["backtest_time"]) < 300:
-            return CACHE_STORE["backtest_data"]
+    # Directly uses the exact same 30-day 5m Spot candles loaded for the main chart!
+    candles = get_spot_30d_candles("FIVE_MINUTE")
+    if not candles:
+        return {"days": [], "summary": {"total_days": 0, "total_trades": 0, "hits": 0, "sls": 0, "win_rate": 0, "net_pts": 0}}
 
-        ist_now = get_current_ist_time()
-        all_candles = []
+    days_map = {}
+    for c in candles:
+        dt_ist = datetime.datetime.utcfromtimestamp(c["time"]) + datetime.timedelta(hours=5, minutes=30)
+        d_str = dt_ist.strftime("%d-%m-%Y")
+        sort_key = dt_ist.strftime("%Y-%m-%d")
+        t_str = dt_ist.strftime("%H:%M")
+        c_copy = dict(c)
+        c_copy["ist_time"] = t_str
+        days_map.setdefault(sort_key, {"disp_date": d_str, "candles": []})["candles"].append(c_copy)
 
-        # Try 3 chunks of 10 days with safe rate-limit delay
-        for chunk_idx in range(3):
-            end_dt = ist_now - datetime.timedelta(days=chunk_idx * 10)
-            start_dt = ist_now - datetime.timedelta(days=(chunk_idx + 1) * 10)
-            part = fetch_candle_range("99926000", "FIVE_MINUTE", "NSE", start_dt, end_dt)
-            if part:
-                all_candles.extend(part)
-            time.sleep(0.45)
+    day_results = []
+    total_trades = 0
+    total_hits = 0
+    total_sls = 0
+    net_pts = 0.0
 
-        # Fallback: single 25-day request if chunks came empty
-        if not all_candles:
-            all_candles = fetch_candle_range("99926000", "FIVE_MINUTE", "NSE", ist_now - datetime.timedelta(days=25), ist_now)
+    for s_key in sorted(days_map.keys(), reverse=True):
+        day_candles = days_map[s_key]["candles"]
+        disp_date = days_map[s_key]["disp_date"]
+        if len(day_candles) < 3:
+            continue
 
-        # Reuse cached live spot candles if API rate-limited
-        if not all_candles and CACHE_STORE.get("market_data") and CACHE_STORE["market_data"].get("candles"):
-            all_candles = CACHE_STORE["market_data"]["candles"]
+        day_open = day_candles[0]["open"]
+        day_close = day_candles[-1]["close"]
 
-        unique_map = {c["time"]: c for c in all_candles}
-        candles = [unique_map[k] for k in sorted(unique_map.keys())]
+        active_trade = None
+        trades_today = []
 
-        if not candles:
-            return {"days": [], "summary": {"total_days": 0, "total_trades": 0, "hits": 0, "sls": 0, "win_rate": 0, "net_pts": 0}}
-
-        days_map = {}
-        for c in candles:
-            dt_ist = datetime.datetime.utcfromtimestamp(c["time"]) + datetime.timedelta(hours=5, minutes=30)
-            d_str = dt_ist.strftime("%d-%m-%Y")
-            sort_key = dt_ist.strftime("%Y-%m-%d")
-            t_str = dt_ist.strftime("%H:%M")
-            c_copy = dict(c)
-            c_copy["ist_time"] = t_str
-            days_map.setdefault(sort_key, {"disp_date": d_str, "candles": []})["candles"].append(c_copy)
-
-        day_results = []
-        total_trades = 0
-        total_hits = 0
-        total_sls = 0
-        net_pts = 0.0
-
-        for s_key in sorted(days_map.keys(), reverse=True):
-            day_candles = days_map[s_key]["candles"]
-            disp_date = days_map[s_key]["disp_date"]
-            if len(day_candles) < 3:
-                continue
-
-            day_open = day_candles[0]["open"]
-            day_close = day_candles[-1]["close"]
-
-            active_trade = None
-            trades_today = []
-
-            for c in day_candles[1:]:
-                price = c["close"]
-                high = c["high"]
-                low = c["low"]
-                t_str = c["ist_time"]
-
-                if active_trade:
-                    if active_trade["side"] == "UPTREND (CALL)":
-                        if high >= active_trade["target"]:
-                            pts = round(active_trade["target"] - active_trade["entry"], 1)
-                            active_trade["exit_time"] = t_str
-                            active_trade["result"] = "TARGET HIT ✅"
-                            active_trade["pts"] = pts
-                            trades_today.append(active_trade)
-                            total_trades += 1
-                            total_hits += 1
-                            net_pts += pts
-                            active_trade = None
-                        elif low <= active_trade["sl"]:
-                            pts = round(active_trade["sl"] - active_trade["entry"], 1)
-                            active_trade["exit_time"] = t_str
-                            active_trade["result"] = "SL HIT ❌"
-                            active_trade["pts"] = pts
-                            trades_today.append(active_trade)
-                            total_trades += 1
-                            total_sls += 1
-                            net_pts += pts
-                            active_trade = None
-                    else:
-                        if low <= active_trade["target"]:
-                            pts = round(active_trade["entry"] - active_trade["target"], 1)
-                            active_trade["exit_time"] = t_str
-                            active_trade["result"] = "TARGET HIT ✅"
-                            active_trade["pts"] = pts
-                            trades_today.append(active_trade)
-                            total_trades += 1
-                            total_hits += 1
-                            net_pts += pts
-                            active_trade = None
-                        elif high >= active_trade["sl"]:
-                            pts = round(active_trade["entry"] - active_trade["sl"], 1)
-                            active_trade["exit_time"] = t_str
-                            active_trade["result"] = "SL HIT ❌"
-                            active_trade["pts"] = pts
-                            trades_today.append(active_trade)
-                            total_trades += 1
-                            total_sls += 1
-                            net_pts += pts
-                            active_trade = None
-
-                if not active_trade and len(trades_today) < 2 and t_str < "15:00":
-                    cur_b = math.floor(price / 100.0) * 100
-                    l_47 = cur_b + 47
-                    l_70 = cur_b + 70
-
-                    if c["open"] <= l_70 and price > l_70:
-                        active_trade = {
-                            "side": "UPTREND (CALL)",
-                            "entry_time": t_str,
-                            "entry": l_70,
-                            "sl": l_47,
-                            "target": cur_b + 147,
-                            "exit_time": "15:25",
-                            "result": "EOD CLOSE",
-                            "pts": 0.0
-                        }
-                    elif c["open"] >= l_47 and price < l_47:
-                        active_trade = {
-                            "side": "DOWNTREND (PUT)",
-                            "entry_time": t_str,
-                            "entry": l_47,
-                            "sl": l_70,
-                            "target": cur_b - 53,
-                            "exit_time": "15:25",
-                            "result": "EOD CLOSE",
-                            "pts": 0.0
-                        }
+        for c in day_candles[1:]:
+            price = c["close"]
+            high = c["high"]
+            low = c["low"]
+            t_str = c["ist_time"]
 
             if active_trade:
                 if active_trade["side"] == "UPTREND (CALL)":
-                    active_trade["pts"] = round(day_close - active_trade["entry"], 1)
+                    if high >= active_trade["target"]:
+                        pts = round(active_trade["target"] - active_trade["entry"], 1)
+                        active_trade["exit_time"] = t_str
+                        active_trade["result"] = "TARGET HIT ✅"
+                        active_trade["pts"] = pts
+                        trades_today.append(active_trade)
+                        total_trades += 1
+                        total_hits += 1
+                        net_pts += pts
+                        active_trade = None
+                    elif low <= active_trade["sl"]:
+                        pts = round(active_trade["sl"] - active_trade["entry"], 1)
+                        active_trade["exit_time"] = t_str
+                        active_trade["result"] = "SL HIT ❌"
+                        active_trade["pts"] = pts
+                        trades_today.append(active_trade)
+                        total_trades += 1
+                        total_sls += 1
+                        net_pts += pts
+                        active_trade = None
                 else:
-                    active_trade["pts"] = round(active_trade["entry"] - day_close, 1)
-                trades_today.append(active_trade)
-                total_trades += 1
-                net_pts += active_trade["pts"]
+                    if low <= active_trade["target"]:
+                        pts = round(active_trade["entry"] - active_trade["target"], 1)
+                        active_trade["exit_time"] = t_str
+                        active_trade["result"] = "TARGET HIT ✅"
+                        active_trade["pts"] = pts
+                        trades_today.append(active_trade)
+                        total_trades += 1
+                        total_hits += 1
+                        net_pts += pts
+                        active_trade = None
+                    elif high >= active_trade["sl"]:
+                        pts = round(active_trade["entry"] - active_trade["sl"], 1)
+                        active_trade["exit_time"] = t_str
+                        active_trade["result"] = "SL HIT ❌"
+                        active_trade["pts"] = pts
+                        trades_today.append(active_trade)
+                        total_trades += 1
+                        total_sls += 1
+                        net_pts += pts
+                        active_trade = None
 
-            day_results.append({
-                "date": disp_date,
-                "day_open": round(day_open, 2),
-                "day_close": round(day_close, 2),
-                "trades": trades_today
-            })
+            if not active_trade and len(trades_today) < 2 and t_str < "15:00":
+                cur_b = math.floor(price / 100.0) * 100
+                l_47 = cur_b + 47
+                l_70 = cur_b + 70
 
-        win_rate = round((total_hits / total_trades) * 100, 1) if total_trades > 0 else 0.0
-        out = {
-            "days": day_results,
-            "summary": {
-                "total_days": len(day_results),
-                "total_trades": total_trades,
-                "hits": total_hits,
-                "sls": total_sls,
-                "win_rate": win_rate,
-                "net_pts": round(net_pts, 1)
-            }
+                if c["open"] <= l_70 and price > l_70:
+                    active_trade = {
+                        "side": "UPTREND (CALL)",
+                        "entry_time": t_str,
+                        "entry": l_70,
+                        "sl": l_47,
+                        "target": cur_b + 147,
+                        "exit_time": "15:25",
+                        "result": "EOD CLOSE",
+                        "pts": 0.0
+                    }
+                elif c["open"] >= l_47 and price < l_47:
+                    active_trade = {
+                        "side": "DOWNTREND (PUT)",
+                        "entry_time": t_str,
+                        "entry": l_47,
+                        "sl": l_70,
+                        "target": cur_b - 53,
+                        "exit_time": "15:25",
+                        "result": "EOD CLOSE",
+                        "pts": 0.0
+                    }
+
+        if active_trade:
+            if active_trade["side"] == "UPTREND (CALL)":
+                active_trade["pts"] = round(day_close - active_trade["entry"], 1)
+            else:
+                active_trade["pts"] = round(active_trade["entry"] - day_close, 1)
+            trades_today.append(active_trade)
+            total_trades += 1
+            net_pts += active_trade["pts"]
+
+        day_results.append({
+            "date": disp_date,
+            "day_open": round(day_open, 2),
+            "day_close": round(day_close, 2),
+            "trades": trades_today
+        })
+
+    win_rate = round((total_hits / total_trades) * 100, 1) if total_trades > 0 else 0.0
+    return {
+        "days": day_results,
+        "summary": {
+            "total_days": len(day_results),
+            "total_trades": total_trades,
+            "hits": total_hits,
+            "sls": total_sls,
+            "win_rate": win_rate,
+            "net_pts": round(net_pts, 1)
         }
-        CACHE_STORE["backtest_data"] = out
-        CACHE_STORE["backtest_time"] = now
-        return out
-    except Exception as e:
-        return {"days": [], "error": str(e), "summary": {"total_days": 0, "total_trades": 0, "hits": 0, "sls": 0, "win_rate": 0, "net_pts": 0}}
+    }
 
 # ==================== 7. BACKGROUND AUTO-SCANNER ====================
 def _background_market_scanner():
@@ -748,11 +745,11 @@ def test_telegram():
     STRATEGY_STATE["alert_logs"].insert(0, {"time": ist_time, "msg": f"{msg}\n({status_txt})", "key": f"TEST_{int(time.time())}"})
     return res
 
-# ==================== 8. PAGE 1: WHITE SCREEN 3-CHART TERMINAL WITH TRUE MASKED 1-9 EMA RIBBON ====================
+# ==================== 8. PAGE 1: WHITE SCREEN 3-CHART TERMINAL (30-DAY HISTORY + PURE ZONE ONLY) ====================
 TERMINAL_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
-    <title>Hari 47-70 Master Terminal (Exact 1-9 EMA Ribbon Zone)</title>
+    <title>Hari 47-70 Master Terminal (30-Day Charts + Pure Zone)</title>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
@@ -826,7 +823,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
     <div class="workspace">
         <div class="charts-column">
             <div class="spot-card">
-                <div class="chart-lbl" id="lbl_spot" style="color:#0369a1;">NIFTY 50 SPOT • 1-9 EMA RIBBON ZONE + DARK 47/70 LINES</div>
+                <div class="chart-lbl" id="lbl_spot" style="color:#0369a1;">NIFTY 50 SPOT (30 DAYS HISTORY) • PURE TREND ZONE + DARK 47/70 LINES</div>
                 <div id="chart_spot" class="chart-box"></div>
             </div>
             <div class="opt-row">
@@ -900,48 +897,47 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
         };
         const cOpts = { upColor: '#16a34a', downColor: '#dc2626', borderUpColor: '#16a34a', borderDownColor: '#dc2626', wickUpColor: '#16a34a', wickDownColor: '#dc2626' };
 
-        function createChartWithExactRibbon(containerId) {
+        function createChartWithPureZoneOnly(containerId) {
             const chart = LightweightCharts.createChart(document.getElementById(containerId), tvOpts);
             
-            // 1. Upper Green Ribbon Fill (when 1 EMA > 9 EMA)
+            // Pure Green Shaded Zone (No visible EMA line)
             const greenFill = chart.addAreaSeries({
                 topColor: 'rgba(22, 163, 74, 0.32)',
                 bottomColor: 'rgba(22, 163, 74, 0.32)',
-                lineColor: 'rgba(22, 163, 74, 0.6)',
-                lineWidth: 1,
+                lineColor: 'rgba(22, 163, 74, 0.0)',
+                lineWidth: 0,
                 priceLineVisible: false,
                 lastValueVisible: false
             });
 
-            // 2. Upper Red Ribbon Fill (when 1 EMA < 9 EMA)
+            // Pure Red Shaded Zone (No visible EMA line)
             const redFill = chart.addAreaSeries({
                 topColor: 'rgba(220, 38, 38, 0.32)',
                 bottomColor: 'rgba(220, 38, 38, 0.32)',
-                lineColor: 'rgba(220, 38, 38, 0.6)',
-                lineWidth: 1,
+                lineColor: 'rgba(220, 38, 38, 0.0)',
+                lineWidth: 0,
                 priceLineVisible: false,
                 lastValueVisible: false
             });
 
-            // 3. White Bottom Mask (erases everything below min(1 EMA, 9 EMA) so ONLY the ribbon stays colored!)
+            // White Bottom Mask (hides EMA line and keeps ONLY the shaded zone)
             const whiteMask = chart.addAreaSeries({
                 topColor: '#ffffff',
                 bottomColor: '#ffffff',
-                lineColor: '#64748b',
-                lineWidth: 1.5,
+                lineColor: 'rgba(255, 255, 255, 0.0)',
+                lineWidth: 0,
                 priceLineVisible: false,
                 lastValueVisible: false
             });
 
             const candleSeries = chart.addCandlestickSeries(cOpts);
-            const ema9Series = chart.addLineSeries({ color: '#475569', lineWidth: 2, title: '9 EMA' });
 
-            return { chart, candleSeries, ema9Series, greenFill, redFill, whiteMask };
+            return { chart, candleSeries, greenFill, redFill, whiteMask };
         }
 
-        const spotObj = createChartWithExactRibbon('chart_spot');
-        const ceObj = createChartWithExactRibbon('chart_ce');
-        const peObj = createChartWithExactRibbon('chart_pe');
+        const spotObj = createChartWithPureZoneOnly('chart_spot');
+        const ceObj = createChartWithPureZoneOnly('chart_ce');
+        const peObj = createChartWithPureZoneOnly('chart_pe');
 
         let sLines = [], ceLines = [], peLines = [];
         let selectedCE = 0, selectedPE = 0;
@@ -997,7 +993,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
             });
         }
 
-        function renderExactRibbon(chartObj, candles, ema9, gridLines) {
+        function renderPureZoneChart(chartObj, candles, ema9, gridLines) {
             if (!candles || candles.length === 0) return;
             const cData = candles.map(c => ({ time: c.time + 19800, open: c.open, high: c.high, low: c.low, close: c.close }));
             const eData = ema9.map(e => ({ time: e.time + 19800, value: e.value }));
@@ -1022,7 +1018,6 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
             chartObj.redFill.setData(redTop);
             chartObj.whiteMask.setData(maskBottom);
             chartObj.candleSeries.setData(cData);
-            chartObj.ema9Series.setData(eData);
             updatePriceLines(chartObj.candleSeries, chartObj === spotObj ? sLines : (chartObj === ceObj ? ceLines : peLines), gridLines);
         }
 
@@ -1057,24 +1052,32 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                     expiryInitialized = true;
                 }
 
-                renderExactRibbon(spotObj, d.candles, d.spot_ema9, buildDarkGridLines(d.grid_levels.spot, d.spot_open, 0));
+                renderPureZoneChart(spotObj, d.candles, d.spot_ema9, buildDarkGridLines(d.grid_levels.spot, d.spot_open, 0));
 
                 if (d.ce_candles && d.ce_candles.length > 0) {
                     const lastCe = d.ce_candles[d.ce_candles.length - 1].close;
                     document.getElementById('lbl_ce').innerText = `CALL: ${d.active_ce} CE (₹${lastCe}) • ${d.levels.ce.status}`;
-                    renderExactRibbon(ceObj, d.ce_candles, d.ce_ema9, buildDarkGridLines(d.grid_levels.ce, d.ce_open, d.levels.ce.target));
+                    renderPureZoneChart(ceObj, d.ce_candles, d.ce_ema9, buildDarkGridLines(d.grid_levels.ce, d.ce_open, d.levels.ce.target));
                 }
 
                 if (d.pe_candles && d.pe_candles.length > 0) {
                     const lastPe = d.pe_candles[d.pe_candles.length - 1].close;
                     document.getElementById('lbl_pe').innerText = `PUT: ${d.active_pe} PE (₹${lastPe}) • ${d.levels.pe.status}`;
-                    renderExactRibbon(peObj, d.pe_candles, d.pe_ema9, buildDarkGridLines(d.grid_levels.pe, d.pe_open, d.levels.pe.target));
+                    renderPureZoneChart(peObj, d.pe_candles, d.pe_ema9, buildDarkGridLines(d.grid_levels.pe, d.pe_open, d.levels.pe.target));
                 }
 
                 if (fit) {
-                    spotObj.chart.timeScale().fitContent();
-                    ceObj.chart.timeScale().fitContent();
-                    peObj.chart.timeScale().fitContent();
+                    // Show latest 90 bars clearly on initial load while keeping full 30 days scrollable on left!
+                    const totalBars = d.candles ? d.candles.length : 0;
+                    if (totalBars > 90) {
+                        spotObj.chart.timeScale().setVisibleLogicalRange({ from: totalBars - 90, to: totalBars + 3 });
+                        ceObj.chart.timeScale().setVisibleLogicalRange({ from: totalBars - 90, to: totalBars + 3 });
+                        peObj.chart.timeScale().setVisibleLogicalRange({ from: totalBars - 90, to: totalBars + 3 });
+                    } else {
+                        spotObj.chart.timeScale().fitContent();
+                        ceObj.chart.timeScale().fitContent();
+                        peObj.chart.timeScale().fitContent();
+                    }
                 }
 
                 document.getElementById('radarBody').innerHTML = `
@@ -1159,7 +1162,7 @@ BACKTEST_HTML = r"""<!DOCTYPE html>
 <body>
     <div class="top-bar">
         <div>
-            <h2 style="color:#0369a1; font-size:18px;">📅 HARI 47-70 STRATEGY — 30-DAY BACKTEST REPORT (5M OPEN TO CLOSE)</h2>
+            <h2 style="color:#0369a1; font-size:18px;">📅 HARI 47-70 STRATEGY — 30-DAY CHART BACKTEST REPORT (5M OPEN TO CLOSE)</h2>
             <p style="font-size:12.5px; color:#475569; margin-top:2px;">Uptrend: Entry 70, SL 47, Target +147 | Downtrend: Entry 47, SL 70, Target -53</p>
         </div>
         <a href="/" class="btn-back">⬅️ Back to 3-Charts Terminal</a>
@@ -1188,7 +1191,7 @@ BACKTEST_HTML = r"""<!DOCTYPE html>
                 <th>POINTS</th>
             </tr>
         </thead>
-        <tbody id="btBody"><tr><td colspan="10">Loading 30-day 5m data from Angel One (please wait 3-4 seconds)...</td></tr></tbody>
+        <tbody id="btBody"><tr><td colspan="10">Calculating 30-day 5m chart backtest...</td></tr></tbody>
     </table>
 
     <script>
@@ -1203,7 +1206,7 @@ BACKTEST_HTML = r"""<!DOCTYPE html>
                 document.getElementById('sPts').innerText = (d.summary.net_pts >= 0 ? '+' : '') + d.summary.net_pts + ' pts';
 
                 if (!d.days || d.days.length === 0) {
-                    document.getElementById('btBody').innerHTML = '<tr><td colspan="10" style="color:#dc2626;">ડેટા લોડ થઈ શક્યો નથી (' + (d.error || 'No Data') + '), પેજ રિફ્રેશ કરો.</td></tr>';
+                    document.getElementById('btBody').innerHTML = '<tr><td colspan="10" style="color:#dc2626;">ડેટા લોડ થઈ શક્યો નથી, પેજ રિફ્રેશ કરો.</td></tr>';
                     return;
                 }
 
