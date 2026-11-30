@@ -837,11 +837,11 @@ def test_telegram():
     STRATEGY_STATE["alert_logs"].insert(0, {"time": ist_time, "msg": f"{msg}\n({status_txt})", "key": f"TEST_{int(time.time())}"})
     return res
 
-# ==================== 8. PAGE 1: WHITE SCREEN 3-CHART TERMINAL (INDEPENDENT CE / PE STRIKE CLICK) ====================
+# ==================== 8. PAGE 1: WHITE SCREEN 3-CHART TERMINAL (LIVE CANDLE COUNTDOWN BELOW PRICE) ====================
 TERMINAL_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
-    <title>Hari 47-70 Master Terminal (Independent CE/PE Selection)</title>
+    <title>Hari 47-70 Master Terminal (Live Candle Countdown Timer)</title>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
@@ -864,6 +864,23 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
         .chart-box { width: 100%; height: 100%; position: absolute; top: 0; left: 0; }
         
         .chart-lbl { position: absolute; top: 6px; left: 10px; font-size: 11.5px; font-weight: 800; z-index: 10; pointer-events: none; background: rgba(255,255,255,0.92); padding: 3px 8px; border-radius: 4px; border: 1px solid #cbd5e1; }
+
+        /* Live Candle Countdown Tag positioned directly below running price on right price axis */
+        .price-timer-tag {
+            position: absolute;
+            right: 4px;
+            z-index: 15;
+            background: #0f172a;
+            color: #38bdf8;
+            font-size: 10.5px;
+            font-weight: 900;
+            padding: 1px 5px;
+            border-radius: 3px;
+            pointer-events: none;
+            font-variant-numeric: tabular-nums;
+            border: 1px solid #38bdf8;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.25);
+        }
 
         .right-panel { flex: 3.2; min-width: 400px; background: #ffffff; border-left: 1.5px solid #cbd5e1; display: flex; flex-direction: column; overflow: hidden; }
         
@@ -922,15 +939,18 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
             <div class="spot-card">
                 <div class="chart-lbl" id="lbl_spot" style="color:#0369a1;">NIFTY 50 SPOT (30 DAYS) • EVERY DAY 09:15 OPEN -> 4-UP & 4-DOWN (47/70)</div>
                 <div id="chart_spot" class="chart-box"></div>
+                <div id="timer_spot" class="price-timer-tag">--:--</div>
             </div>
             <div class="opt-row">
                 <div class="opt-card">
                     <div class="chart-lbl" id="lbl_ce" style="color:#047857;">CALL (CE) CHART</div>
                     <div id="chart_ce" class="chart-box"></div>
+                    <div id="timer_ce" class="price-timer-tag">--:--</div>
                 </div>
                 <div class="opt-card">
                     <div class="chart-lbl" id="lbl_pe" style="color:#be123c;">PUT (PE) CHART</div>
                     <div id="chart_pe" class="chart-box"></div>
+                    <div id="timer_pe" class="price-timer-tag">--:--</div>
                 </div>
             </div>
         </div>
@@ -1047,7 +1067,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                 }));
             }
 
-            return { chart, candleSeries, greenFill, redFill, whiteMask, dailySegmentLines };
+            return { chart, candleSeries, greenFill, redFill, whiteMask, dailySegmentLines, lastPrice: null };
         }
 
         const spotObj = createChartWithDailyLevels('chart_spot');
@@ -1057,6 +1077,42 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
         let sLatestLines = [], ceLatestLines = [], peLatestLines = [];
         let selectedCE = 0, selectedPE = 0;
         let expiryInitialized = false;
+
+        // Live 1-second Candle Countdown Timer directly below each chart's running price
+        function updateLiveCandleTimers() {
+            const tf = document.getElementById('tfSelect').value;
+            const tfSecMap = { "1m": 60, "3m": 180, "5m": 300, "15m": 900 };
+            const period = tfSecMap[tf] || 300;
+
+            const nowSec = Math.floor(Date.now() / 1000);
+            const rem = period - (nowSec % period);
+            const mins = String(Math.floor(rem / 60)).padStart(2, '0');
+            const secs = String(rem % 60).padStart(2, '0');
+            const timerText = `${mins}:${secs}`;
+
+            const items = [
+                { obj: spotObj, el: document.getElementById('timer_spot'), box: document.getElementById('chart_spot') },
+                { obj: ceObj,   el: document.getElementById('timer_ce'),   box: document.getElementById('chart_ce') },
+                { obj: peObj,   el: document.getElementById('timer_pe'),   box: document.getElementById('chart_pe') }
+            ];
+
+            items.forEach(item => {
+                if (item.obj.lastPrice !== null) {
+                    const yCoord = item.obj.candleSeries.priceToCoordinate(item.obj.lastPrice);
+                    const maxH = item.box.clientHeight || 220;
+                    if (yCoord !== null && yCoord >= 0 && yCoord <= maxH) {
+                        item.el.innerText = timerText;
+                        // Position directly below the running LTP badge on the right price scale
+                        const topPos = Math.min(maxH - 22, Math.max(24, yCoord + 11));
+                        item.el.style.top = topPos + 'px';
+                        item.el.style.display = 'block';
+                    } else {
+                        item.el.style.display = 'none';
+                    }
+                }
+            });
+        }
+        setInterval(updateLiveCandleTimers, 1000);
 
         function updateLatestAxisBadges(series, existingLines, latestSeg, activeTarget = 0) {
             existingLines.forEach(l => series.removePriceLine(l));
@@ -1095,6 +1151,8 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
             if (!candles || candles.length === 0) return;
             const cData = candles.map(c => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close }));
             const eData = ema9.map(e => ({ time: e.time, value: e.value }));
+
+            chartObj.lastPrice = cData[cData.length - 1].close;
 
             const greenTop = [];
             const redTop = [];
@@ -1145,9 +1203,9 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
 
                 updateLatestAxisBadges(chartObj.candleSeries, latestLinesArr, segments[segments.length - 1], activeTarget);
             }
+            updateLiveCandleTimers();
         }
 
-        // Independent CE and PE strike click handlers
         function clickCE(stk) { selectedCE = stk; fetchTerminal(true, 'CE'); }
         function clickPE(stk) { selectedPE = stk; fetchTerminal(true, 'PE'); }
         function autoSelectATM() { selectedCE = 0; selectedPE = 0; fetchTerminal(true, 'ALL'); }
