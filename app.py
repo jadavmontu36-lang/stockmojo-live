@@ -265,7 +265,6 @@ def get_spot_30d_candles(interval_str="FIVE_MINUTE"):
     return candles
 
 def get_fast_option_candles(token, interval_str="FIVE_MINUTE"):
-    """Fetches last 5 days of option candles in 1 fast call & caches for 6 seconds to prevent rate-limit."""
     if not token:
         return []
     now = time.time()
@@ -838,11 +837,11 @@ def test_telegram():
     STRATEGY_STATE["alert_logs"].insert(0, {"time": ist_time, "msg": f"{msg}\n({status_txt})", "key": f"TEST_{int(time.time())}"})
     return res
 
-# ==================== 8. PAGE 1: WHITE SCREEN 3-CHART TERMINAL ====================
+# ==================== 8. PAGE 1: WHITE SCREEN 3-CHART TERMINAL (INDEPENDENT CE / PE STRIKE CLICK) ====================
 TERMINAL_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
-    <title>Hari 47-70 Master Terminal (Live Angel One Quotes)</title>
+    <title>Hari 47-70 Master Terminal (Independent CE/PE Selection)</title>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
@@ -882,8 +881,13 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
         .chain-scroll { flex: 1; overflow-y: auto; background: #ffffff; }
         .chain-tbl { width: 100%; border-collapse: collapse; font-size: 12px; text-align: center; }
         .chain-tbl th { background: #f8fafc; padding: 6px 2px; color: #475569; position: sticky; top: 0; z-index: 2; border-bottom: 1.5px solid #cbd5e1; font-weight: 800; }
-        .chain-tbl td { padding: 5px 2px; border-bottom: 1px solid #f1f5f9; cursor: pointer; }
-        .chain-tbl tr:hover { background: #e0f2fe; }
+        .chain-tbl td { padding: 5px 2px; border-bottom: 1px solid #f1f5f9; }
+        .ce-cell { cursor: pointer; }
+        .ce-cell:hover { background: #dcfce7 !important; }
+        .pe-cell { cursor: pointer; }
+        .pe-cell:hover { background: #ffe4e6 !important; }
+        .active-ce-cell { outline: 2px solid #047857; background: #bbf7d0 !important; }
+        .active-pe-cell { outline: 2px solid #be123c; background: #fecdd3 !important; }
         .atm-row { background: #fef3c7 !important; font-weight: 900; border-top: 1.5px solid #f59e0b; border-bottom: 1.5px solid #f59e0b; }
         .in-range-badge { background: #dcfce7; border: 1px solid #86efac; border-radius: 4px; padding: 1px 5px; }
     </style>
@@ -960,7 +964,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
             </div>
 
             <div class="chain-header">
-                <span>OPTION CHAIN (Green = 47–350 Range)</span>
+                <span>OPTION CHAIN (CE પર ક્લિક = CE ચાર્ટ | PE પર ક્લિક = PE ચાર્ટ)</span>
                 <span style="font-size:10.5px; color:#475569;" id="tokenStatus">Live Feed</span>
             </div>
             <div class="chain-scroll">
@@ -1143,22 +1147,24 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
             }
         }
 
-        function clickStrike(stk) { selectedCE = stk; selectedPE = stk; fetchTerminal(true); }
-        function autoSelectATM() { selectedCE = 0; selectedPE = 0; fetchTerminal(true); }
+        // Independent CE and PE strike click handlers
+        function clickCE(stk) { selectedCE = stk; fetchTerminal(true, 'CE'); }
+        function clickPE(stk) { selectedPE = stk; fetchTerminal(true, 'PE'); }
+        function autoSelectATM() { selectedCE = 0; selectedPE = 0; fetchTerminal(true, 'ALL'); }
 
         async function resetLock() {
             await fetch('/api/reset_lock', { method: 'POST' });
-            fetchTerminal(false);
+            fetchTerminal(false, 'ALL');
         }
 
         async function testTelegram() {
             let r = await fetch('/api/test_telegram');
             let d = await r.json();
             alert("Telegram Response: " + JSON.stringify(d));
-            fetchTerminal(false);
+            fetchTerminal(false, 'ALL');
         }
 
-        async function fetchTerminal(fit = false) {
+        async function fetchTerminal(fit = false, fitTarget = 'ALL') {
             try {
                 const tf = document.getElementById('tfSelect').value;
                 const expVal = expiryInitialized ? document.getElementById('expSelect').value : "";
@@ -1189,15 +1195,29 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                 }
 
                 if (fit) {
-                    const totalBars = d.candles ? d.candles.length : 0;
-                    if (totalBars > 85) {
-                        spotObj.chart.timeScale().setVisibleLogicalRange({ from: totalBars - 85, to: totalBars + 3 });
-                        ceObj.chart.timeScale().setVisibleLogicalRange({ from: totalBars - 85, to: totalBars + 3 });
-                        peObj.chart.timeScale().setVisibleLogicalRange({ from: totalBars - 85, to: totalBars + 3 });
-                    } else {
-                        spotObj.chart.timeScale().fitContent();
-                        ceObj.chart.timeScale().fitContent();
-                        peObj.chart.timeScale().fitContent();
+                    if (fitTarget === 'ALL') {
+                        const totalBars = d.candles ? d.candles.length : 0;
+                        if (totalBars > 85) {
+                            spotObj.chart.timeScale().setVisibleLogicalRange({ from: totalBars - 85, to: totalBars + 3 });
+                        } else {
+                            spotObj.chart.timeScale().fitContent();
+                        }
+                    }
+                    if (fitTarget === 'ALL' || fitTarget === 'CE') {
+                        const ceBars = d.ce_candles ? d.ce_candles.length : 0;
+                        if (ceBars > 85) {
+                            ceObj.chart.timeScale().setVisibleLogicalRange({ from: ceBars - 85, to: ceBars + 3 });
+                        } else {
+                            ceObj.chart.timeScale().fitContent();
+                        }
+                    }
+                    if (fitTarget === 'ALL' || fitTarget === 'PE') {
+                        const peBars = d.pe_candles ? d.pe_candles.length : 0;
+                        if (peBars > 85) {
+                            peObj.chart.timeScale().setVisibleLogicalRange({ from: peBars - 85, to: peBars + 3 });
+                        } else {
+                            peObj.chart.timeScale().fitContent();
+                        }
                     }
                 }
 
@@ -1230,12 +1250,15 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                     let cls = r.is_atm ? 'atm-row' : '';
                     let ceCls = r.in_47_350_ce ? 'in-range-badge' : '';
                     let peCls = r.in_47_350_pe ? 'in-range-badge' : '';
-                    html += `<tr class="${cls}" onclick="clickStrike(${r.strike})">
-                        <td style="color:#64748b;">${r.oi_ce_str}</td>
-                        <td style="color:#047857; font-weight:800;"><span class="${ceCls}">₹${r.ltp_ce.toFixed(2)}</span></td>
+                    let activeCeHighlight = (r.strike === d.active_ce) ? 'active-ce-cell' : '';
+                    let activePeHighlight = (r.strike === d.active_pe) ? 'active-pe-cell' : '';
+
+                    html += `<tr class="${cls}">
+                        <td class="ce-cell ${activeCeHighlight}" onclick="clickCE(${r.strike})" style="color:#64748b;" title="Click to load ${r.strike} CE">${r.oi_ce_str}</td>
+                        <td class="ce-cell ${activeCeHighlight}" onclick="clickCE(${r.strike})" style="color:#047857; font-weight:800;" title="Click to load ${r.strike} CE"><span class="${ceCls}">₹${r.ltp_ce.toFixed(2)}</span></td>
                         <td style="background:#f1f5f9; color:#0f172a; font-weight:900;">${r.strike}</td>
-                        <td style="color:#be123c; font-weight:800;"><span class="${peCls}">₹${r.ltp_pe.toFixed(2)}</span></td>
-                        <td style="color:#64748b;">${r.oi_pe_str}</td>
+                        <td class="pe-cell ${activePeHighlight}" onclick="clickPE(${r.strike})" style="color:#be123c; font-weight:800;" title="Click to load ${r.strike} PE"><span class="${peCls}">₹${r.ltp_pe.toFixed(2)}</span></td>
+                        <td class="pe-cell ${activePeHighlight}" onclick="clickPE(${r.strike})" style="color:#64748b;" title="Click to load ${r.strike} PE">${r.oi_pe_str}</td>
                     </tr>`;
                 });
                 document.getElementById('chainBody').innerHTML = html;
@@ -1249,8 +1272,8 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
             } catch (e) {}
         }
 
-        fetchTerminal(true);
-        setInterval(() => fetchTerminal(false), 3000);
+        fetchTerminal(true, 'ALL');
+        setInterval(() => fetchTerminal(false, 'ALL'), 3000);
     </script>
 </body>
 </html>
