@@ -29,7 +29,7 @@ LAST_LOGIN_TIME = 0
 def ensure_angel_login(force=False):
     global LAST_LOGIN_TIME
     now = time.time()
-    if force or (now - LAST_LOGIN_TIME) > 14400:  # Refresh session every 4 hours
+    if force or (now - LAST_LOGIN_TIME) > 14400:
         try:
             totp = pyotp.TOTP(TOTP_SECRET).now()
             data = smartApi.generateSession(CLIENT_CODE, PIN, totp)
@@ -54,7 +54,6 @@ INSTRUMENT_CACHE = []
 
 def load_nifty_instruments():
     global INSTRUMENT_CACHE
-    # Always fetch fresh Scrip Master from Angel One so tokens & expiries are 100% live and exact
     try:
         url = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
@@ -92,7 +91,8 @@ CACHE_STORE = {
     "last_spot": 25855.45,
     "live_opt_cache": {},
     "spot_30d_candles": [],
-    "spot_30d_time": 0
+    "spot_30d_time": 0,
+    "opt_candle_cache": {}
 }
 
 # ==================== 2. 47-70 STRATEGY & ALERT STATE ====================
@@ -154,7 +154,6 @@ def get_all_active_expiries():
     return sorted_exps if sorted_exps else ["01DEC2026", "08DEC2026", "15DEC2026"]
 
 def get_tokens_by_expiry_and_strikes(selected_expiry, strikes):
-    """Maps exact Strike -> {'CE': {'token': ..., 'symbol': ...}, 'PE': {'token': ..., 'symbol': ...}}."""
     token_map = {}
     target_dt = parse_expiry_date(selected_expiry)
     strike_set = set(strikes)
@@ -165,7 +164,6 @@ def get_tokens_by_expiry_and_strikes(selected_expiry, strikes):
             continue
         try:
             stk_raw = float(inst.get("strike", 0))
-            # Angel One stores strike in paise (e.g. 2585000.000000 -> 25850)
             stk = int(round(stk_raw / 100.0)) if stk_raw >= 100000 else int(round(stk_raw))
         except Exception:
             continue
@@ -182,46 +180,25 @@ def get_tokens_by_expiry_and_strikes(selected_expiry, strikes):
     return token_map
 
 def fetch_live_nfo_quotes(token_infos):
-    """Fetches real-time LTP and OI from Angel One FULL Market Data API in batches, with ltpData fallback."""
     if not token_infos:
         return {}
     ensure_angel_login()
     results = {}
     tokens_list = [x["token"] for x in token_infos if x.get("token")]
 
-    # Batch fetch via getMarketData FULL (max 50 tokens per call)
-    for i in range(0, len(tokens_list), 40):
-        batch = tokens_list[i:i+40]
-        try:
-            res = smartApi.getMarketData("FULL", {"NFO": batch})
-            if res and isinstance(res, dict) and res.get("status") and res.get("data"):
-                fetched = res["data"].get("fetched") or []
-                for row in fetched:
-                    tok = str(row.get("symbolToken") or "").strip()
-                    ltp_val = float(row.get("ltp") or 0.0)
-                    oi_val = int(row.get("opnInterest") or 0)
-                    if tok and ltp_val > 0:
-                        results[tok] = {"ltp": ltp_val, "oi": oi_val}
-                        CACHE_STORE["live_opt_cache"][tok] = {"ltp": ltp_val, "oi": oi_val}
-        except Exception as e:
-            print("getMarketData error:", e)
-
-    # For any missing tokens, fetch directly via ltpData("NFO", symbol, token)
-    for info in token_infos:
-        tok = info.get("token")
-        sym = info.get("symbol")
-        if tok and tok not in results and sym:
-            try:
-                r = smartApi.ltpData("NFO", sym, tok)
-                if r and isinstance(r, dict) and r.get("status") and r.get("data"):
-                    ltp_val = float(r["data"].get("ltp") or 0.0)
-                    if ltp_val > 0:
-                        cached_oi = CACHE_STORE["live_opt_cache"].get(tok, {}).get("oi", 0)
-                        results[tok] = {"ltp": ltp_val, "oi": cached_oi}
-                        CACHE_STORE["live_opt_cache"][tok] = results[tok]
-            except Exception:
-                pass
-            time.sleep(0.08)
+    try:
+        res = smartApi.getMarketData("FULL", {"NFO": tokens_list[:40]})
+        if res and isinstance(res, dict) and res.get("status") and res.get("data"):
+            fetched = res["data"].get("fetched") or []
+            for row in fetched:
+                tok = str(row.get("symbolToken") or "").strip()
+                ltp_val = float(row.get("ltp") or 0.0)
+                oi_val = int(row.get("opnInterest") or 0)
+                if tok and ltp_val > 0:
+                    results[tok] = {"ltp": ltp_val, "oi": oi_val}
+                    CACHE_STORE["live_opt_cache"][tok] = {"ltp": ltp_val, "oi": oi_val}
+    except Exception as e:
+        print("getMarketData error:", e)
 
     return results
 
@@ -259,27 +236,11 @@ def fetch_candle_range(token, interval_str, exchange, from_dt, to_dt):
         pass
     return candles
 
-def fetch_30day_candles_for_token(token, interval_str="FIVE_MINUTE", exchange="NSE"):
-    ist_now = get_current_ist_time()
-    all_candles = []
-    for chunk_idx in range(3):
-        end_dt = ist_now - datetime.timedelta(days=chunk_idx * 10)
-        start_dt = ist_now - datetime.timedelta(days=(chunk_idx + 1) * 10)
-        part = fetch_candle_range(token, interval_str, exchange, start_dt, end_dt)
-        if part:
-            all_candles.extend(part)
-        time.sleep(0.2)
-
-    if not all_candles:
-        all_candles = fetch_candle_range(token, interval_str, exchange, ist_now - datetime.timedelta(days=15), ist_now)
-
-    unique_map = {c["time"]: c for c in all_candles}
-    return [unique_map[k] for k in sorted(unique_map.keys())]
-
 def get_spot_30d_candles(interval_str="FIVE_MINUTE"):
     now = time.time()
-    if interval_str == "FIVE_MINUTE" and CACHE_STORE["spot_30d_candles"] and (now - CACHE_STORE["spot_30d_time"]) < 45:
-        recent = fetch_candle_range("99926000", interval_str, "NSE", get_current_ist_time() - datetime.timedelta(days=2), get_current_ist_time())
+    ist_now = get_current_ist_time()
+    if interval_str == "FIVE_MINUTE" and CACHE_STORE["spot_30d_candles"] and (now - CACHE_STORE["spot_30d_time"]) < 60:
+        recent = fetch_candle_range("99926000", interval_str, "NSE", ist_now - datetime.timedelta(days=1), ist_now)
         if recent:
             merged = {c["time"]: c for c in CACHE_STORE["spot_30d_candles"]}
             for r in recent:
@@ -287,11 +248,38 @@ def get_spot_30d_candles(interval_str="FIVE_MINUTE"):
             CACHE_STORE["spot_30d_candles"] = [merged[k] for k in sorted(merged.keys())]
         return CACHE_STORE["spot_30d_candles"]
 
-    candles = fetch_30day_candles_for_token("99926000", interval_str, "NSE")
+    all_candles = []
+    for chunk_idx in range(3):
+        end_dt = ist_now - datetime.timedelta(days=chunk_idx * 10)
+        start_dt = ist_now - datetime.timedelta(days=(chunk_idx + 1) * 10)
+        part = fetch_candle_range("99926000", interval_str, "NSE", start_dt, end_dt)
+        if part:
+            all_candles.extend(part)
+        time.sleep(0.2)
+
+    unique_map = {c["time"]: c for c in all_candles}
+    candles = [unique_map[k] for k in sorted(unique_map.keys())]
     if candles and interval_str == "FIVE_MINUTE":
         CACHE_STORE["spot_30d_candles"] = candles
         CACHE_STORE["spot_30d_time"] = now
     return candles
+
+def get_fast_option_candles(token, interval_str="FIVE_MINUTE"):
+    """Fetches last 5 days of option candles in 1 fast call & caches for 6 seconds to prevent rate-limit."""
+    if not token:
+        return []
+    now = time.time()
+    cache_key = f"{token}_{interval_str}"
+    cached = CACHE_STORE["opt_candle_cache"].get(cache_key)
+    if cached and (now - cached["time"]) < 6.0:
+        return cached["data"]
+
+    ist_now = get_current_ist_time()
+    data = fetch_candle_range(token, interval_str, "NFO", ist_now - datetime.timedelta(days=5), ist_now)
+    if data:
+        CACHE_STORE["opt_candle_cache"][cache_key] = {"time": now, "data": data}
+        return data
+    return cached["data"] if cached else []
 
 def calc_ema_series(candles, period=9):
     if not candles: return []
@@ -568,15 +556,15 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
 
     ce_token = token_map.get(active_ce, {}).get("CE", {}).get("token", "")
     pe_token = token_map.get(active_pe, {}).get("PE", {}).get("token", "")
-    ce_candles = fetch_30day_candles_for_token(ce_token, interval, "NFO") if ce_token else []
-    pe_candles = fetch_30day_candles_for_token(pe_token, interval, "NFO") if pe_token else []
+    ce_candles = get_fast_option_candles(ce_token, interval)
+    pe_candles = get_fast_option_candles(pe_token, interval)
 
     if not ce_candles:
         base_c = next((r["ltp_ce"] for r in chain if r["strike"] == active_ce and r["ltp_ce"] > 0), 111.25)
-        ce_candles = [{"time": c["time"], "ist_date": c["ist_date"], "open": round(max(5.0, base_c + (c["open"] - spot)*0.5), 2), "high": round(max(5.0, base_c + (c["high"] - spot)*0.5), 2), "low": round(max(5.0, base_c + (c["low"] - spot)*0.5), 2), "close": round(max(5.0, base_c + (c["close"] - spot)*0.5), 2)} for c in spot_candles]
+        ce_candles = [{"time": c["time"], "ist_date": c["ist_date"], "open": round(max(5.0, base_c + (c["open"] - spot)*0.5), 2), "high": round(max(5.0, base_c + (c["high"] - spot)*0.5), 2), "low": round(max(5.0, base_c + (c["low"] - spot)*0.5), 2), "close": round(max(5.0, base_c + (c["close"] - spot)*0.5), 2)} for c in spot_candles[-120:]]
     if not pe_candles:
         base_p = next((r["ltp_pe"] for r in chain if r["strike"] == active_pe and r["ltp_pe"] > 0), 100.60)
-        pe_candles = [{"time": c["time"], "ist_date": c["ist_date"], "open": round(max(5.0, base_p - (c["open"] - spot)*0.5), 2), "high": round(max(5.0, base_p - (c["low"] - spot)*0.5), 2), "low": round(max(5.0, base_p - (c["high"] - spot)*0.5), 2), "close": round(max(5.0, base_p - (c["close"] - spot)*0.5), 2)} for c in spot_candles]
+        pe_candles = [{"time": c["time"], "ist_date": c["ist_date"], "open": round(max(5.0, base_p - (c["open"] - spot)*0.5), 2), "high": round(max(5.0, base_p - (c["low"] - spot)*0.5), 2), "low": round(max(5.0, base_p - (c["high"] - spot)*0.5), 2), "close": round(max(5.0, base_p - (c["close"] - spot)*0.5), 2)} for c in spot_candles[-120:]]
 
     spot_open = get_latest_day_open(spot_candles, spot)
     ce_open = get_latest_day_open(ce_candles, ce_candles[-1]["close"])
@@ -1386,8 +1374,8 @@ BACKTEST_HTML = r"""<!DOCTYPE html>
 
 @app.get("/", response_class=HTMLResponse)
 def page_3charts():
-    return TERMINAL_HTML
+    return HTMLResponse(content=TERMINAL_HTML, headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
 
 @app.get("/backtest", response_class=HTMLResponse)
 def page_backtest():
-    return BACKTEST_HTML
+    return HTMLResponse(content=BACKTEST_HTML, headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
