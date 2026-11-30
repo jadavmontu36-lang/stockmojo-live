@@ -24,12 +24,22 @@ TELEGRAM_BOT_TOKEN = "9251921704:AAESyHJUQd4iXFNqmsMqqdfcrFGDO1mLQhM"
 TELEGRAM_CHAT_ID = "@hariteam4770_bot"
 
 smartApi = SmartConnect(API_KEY)
-try:
-    totp = pyotp.TOTP(TOTP_SECRET).now()
-    smartApi.generateSession(CLIENT_CODE, PIN, totp)
-    print("✅ Angel One Session Successfully Active!")
-except Exception as e:
-    print("❌ Angel One Login Error:", e)
+LAST_LOGIN_TIME = 0
+
+def ensure_angel_login(force=False):
+    global LAST_LOGIN_TIME
+    now = time.time()
+    if force or (now - LAST_LOGIN_TIME) > 14400:  # Refresh session every 4 hours
+        try:
+            totp = pyotp.TOTP(TOTP_SECRET).now()
+            data = smartApi.generateSession(CLIENT_CODE, PIN, totp)
+            if data and data.get("status"):
+                LAST_LOGIN_TIME = now
+                print("✅ Angel One Session Active!")
+        except Exception as e:
+            print("❌ Angel One Login Error:", e)
+
+ensure_angel_login(force=True)
 
 TF_MAP = {
     "1m": "ONE_MINUTE",
@@ -44,33 +54,43 @@ INSTRUMENT_CACHE = []
 
 def load_nifty_instruments():
     global INSTRUMENT_CACHE
+    # Always fetch fresh Scrip Master from Angel One so tokens & expiries are 100% live and exact
+    try:
+        url = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            raw_data = json.loads(resp.read().decode("utf-8"))
+            INSTRUMENT_CACHE = [
+                x for x in raw_data
+                if str(x.get("exch_seg", "")).upper() == "NFO"
+                and str(x.get("name", "")).upper() == "NIFTY"
+                and str(x.get("instrumenttype", "")).upper() == "OPTIDX"
+            ]
+            print(f"✅ Loaded {len(INSTRUMENT_CACHE)} exact NFO NIFTY option contracts!")
+            return
+    except Exception as e:
+        print("⚠️ Online Scrip Master Fetch Error:", e)
+
     json_path = os.path.join(BASE_DIR, "nfo_instruments.json")
     if os.path.exists(json_path):
         try:
             with open(json_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                INSTRUMENT_CACHE = [x for x in data if x.get("name") == "NIFTY" and x.get("instrumenttype") == "OPTIDX"]
-                if INSTRUMENT_CACHE:
-                    return
+                INSTRUMENT_CACHE = [
+                    x for x in data
+                    if str(x.get("name", "")).upper() == "NIFTY"
+                    and str(x.get("instrumenttype", "")).upper() == "OPTIDX"
+                ]
         except Exception:
             pass
-
-    try:
-        url = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=25) as resp:
-            raw_data = json.loads(resp.read().decode("utf-8"))
-            INSTRUMENT_CACHE = [x for x in raw_data if x.get("name") == "NIFTY" and x.get("instrumenttype") == "OPTIDX"]
-    except Exception as e:
-        print("⚠️ Scrip Master Fetch Error:", e)
 
 threading.Thread(target=load_nifty_instruments, daemon=True).start()
 
 CACHE_STORE = {
     "market_data": None,
     "market_time": 0,
-    "last_spot": 25607.20,
-    "candle_ltp_cache": {},
+    "last_spot": 25855.45,
+    "live_opt_cache": {},
     "spot_30d_candles": [],
     "spot_30d_time": 0
 }
@@ -114,11 +134,12 @@ def send_telegram_alert(msg: str, unique_key: str = ""):
 
     threading.Thread(target=_send_telegram_sync, args=(msg,), daemon=True).start()
 
-# ==================== 3. INSTRUMENT & EXACT IST CANDLE HELPERS ====================
+# ==================== 3. EXACT ANGEL ONE NFO TOKEN & LIVE QUOTE FETCHERS ====================
 def parse_expiry_date(e_str):
     if not e_str: return None
+    s = str(e_str).strip().upper()
     for fmt in ["%d%b%Y", "%d%b%y", "%d-%b-%Y", "%Y-%m-%d"]:
-        try: return datetime.datetime.strptime(str(e_str).strip().upper(), fmt).date()
+        try: return datetime.datetime.strptime(s, fmt).date()
         except Exception: continue
     return None
 
@@ -133,47 +154,79 @@ def get_all_active_expiries():
     return sorted_exps if sorted_exps else ["01DEC2026", "08DEC2026", "15DEC2026"]
 
 def get_tokens_by_expiry_and_strikes(selected_expiry, strikes):
+    """Maps exact Strike -> {'CE': {'token': ..., 'symbol': ...}, 'PE': {'token': ..., 'symbol': ...}}."""
     token_map = {}
     target_dt = parse_expiry_date(selected_expiry)
+    strike_set = set(strikes)
+
     for inst in INSTRUMENT_CACHE:
         inst_dt = parse_expiry_date(inst.get("expiry"))
         if target_dt and inst_dt != target_dt:
             continue
         try:
             stk_raw = float(inst.get("strike", 0))
-            stk = int(round(stk_raw / 100.0)) if stk_raw > 100000 else int(round(stk_raw))
+            # Angel One stores strike in paise (e.g. 2585000.000000 -> 25850)
+            stk = int(round(stk_raw / 100.0)) if stk_raw >= 100000 else int(round(stk_raw))
         except Exception:
             continue
-        if stk in strikes:
-            tok = str(inst.get("token"))
-            sym = str(inst.get("symbol", "")).upper()
+
+        if stk in strike_set:
+            tok = str(inst.get("token")).strip()
+            sym = str(inst.get("symbol", "")).strip().upper()
             if stk not in token_map:
                 token_map[stk] = {}
             if sym.endswith("CE"):
-                token_map[stk]["CE"] = tok
+                token_map[stk]["CE"] = {"token": tok, "symbol": sym}
             elif sym.endswith("PE"):
-                token_map[stk]["PE"] = tok
+                token_map[stk]["PE"] = {"token": tok, "symbol": sym}
     return token_map
 
-def fetch_angel_market_data(tokens):
-    if not tokens: return {}
-    data_dict = {}
-    try:
-        res = smartApi.getMarketData("FULL", {"NFO": tokens[:40]})
-        if res and res.get("data") and res["data"].get("fetched"):
-            for row in res["data"]["fetched"]:
-                tok = str(row.get("symbolToken") or "")
-                ltp_val = float(row.get("ltp") or 0.0)
-                if ltp_val > 0:
-                    data_dict[tok] = {
-                        "ltp": ltp_val,
-                        "oi": int(row.get("opnInterest") or 0)
-                    }
-    except Exception:
-        pass
-    return data_dict
+def fetch_live_nfo_quotes(token_infos):
+    """Fetches real-time LTP and OI from Angel One FULL Market Data API in batches, with ltpData fallback."""
+    if not token_infos:
+        return {}
+    ensure_angel_login()
+    results = {}
+    tokens_list = [x["token"] for x in token_infos if x.get("token")]
+
+    # Batch fetch via getMarketData FULL (max 50 tokens per call)
+    for i in range(0, len(tokens_list), 40):
+        batch = tokens_list[i:i+40]
+        try:
+            res = smartApi.getMarketData("FULL", {"NFO": batch})
+            if res and isinstance(res, dict) and res.get("status") and res.get("data"):
+                fetched = res["data"].get("fetched") or []
+                for row in fetched:
+                    tok = str(row.get("symbolToken") or "").strip()
+                    ltp_val = float(row.get("ltp") or 0.0)
+                    oi_val = int(row.get("opnInterest") or 0)
+                    if tok and ltp_val > 0:
+                        results[tok] = {"ltp": ltp_val, "oi": oi_val}
+                        CACHE_STORE["live_opt_cache"][tok] = {"ltp": ltp_val, "oi": oi_val}
+        except Exception as e:
+            print("getMarketData error:", e)
+
+    # For any missing tokens, fetch directly via ltpData("NFO", symbol, token)
+    for info in token_infos:
+        tok = info.get("token")
+        sym = info.get("symbol")
+        if tok and tok not in results and sym:
+            try:
+                r = smartApi.ltpData("NFO", sym, tok)
+                if r and isinstance(r, dict) and r.get("status") and r.get("data"):
+                    ltp_val = float(r["data"].get("ltp") or 0.0)
+                    if ltp_val > 0:
+                        cached_oi = CACHE_STORE["live_opt_cache"].get(tok, {}).get("oi", 0)
+                        results[tok] = {"ltp": ltp_val, "oi": cached_oi}
+                        CACHE_STORE["live_opt_cache"][tok] = results[tok]
+            except Exception:
+                pass
+            time.sleep(0.08)
+
+    return results
 
 def fetch_candle_range(token, interval_str, exchange, from_dt, to_dt):
+    ensure_angel_login()
     historic_param = {
         "exchange": exchange,
         "symboltoken": str(token),
@@ -215,7 +268,7 @@ def fetch_30day_candles_for_token(token, interval_str="FIVE_MINUTE", exchange="N
         part = fetch_candle_range(token, interval_str, exchange, start_dt, end_dt)
         if part:
             all_candles.extend(part)
-        time.sleep(0.25)
+        time.sleep(0.2)
 
     if not all_candles:
         all_candles = fetch_candle_range(token, interval_str, exchange, ist_now - datetime.timedelta(days=15), ist_now)
@@ -225,7 +278,7 @@ def fetch_30day_candles_for_token(token, interval_str="FIVE_MINUTE", exchange="N
 
 def get_spot_30d_candles(interval_str="FIVE_MINUTE"):
     now = time.time()
-    if interval_str == "FIVE_MINUTE" and CACHE_STORE["spot_30d_candles"] and (now - CACHE_STORE["spot_30d_time"]) < 60:
+    if interval_str == "FIVE_MINUTE" and CACHE_STORE["spot_30d_candles"] and (now - CACHE_STORE["spot_30d_time"]) < 45:
         recent = fetch_candle_range("99926000", interval_str, "NSE", get_current_ist_time() - datetime.timedelta(days=2), get_current_ist_time())
         if recent:
             merged = {c["time"]: c for c in CACHE_STORE["spot_30d_candles"]}
@@ -239,24 +292,6 @@ def get_spot_30d_candles(interval_str="FIVE_MINUTE"):
         CACHE_STORE["spot_30d_candles"] = candles
         CACHE_STORE["spot_30d_time"] = now
     return candles
-
-def get_real_option_ltp(tok, live_quotes, fallback_price):
-    if tok in live_quotes and live_quotes[tok]["ltp"] > 0:
-        CACHE_STORE["candle_ltp_cache"][tok] = live_quotes[tok]["ltp"]
-        return live_quotes[tok]["ltp"], live_quotes[tok]["oi"]
-
-    if tok in CACHE_STORE["candle_ltp_cache"]:
-        return CACHE_STORE["candle_ltp_cache"][tok], 0
-
-    if tok:
-        ist_now = get_current_ist_time()
-        c_data = fetch_candle_range(tok, "FIFTEEN_MINUTE", "NFO", ist_now - datetime.timedelta(days=5), ist_now)
-        if c_data:
-            real_close = c_data[-1]["close"]
-            CACHE_STORE["candle_ltp_cache"][tok] = real_close
-            return real_close, 0
-
-    return fallback_price, 0
 
 def calc_ema_series(candles, period=9):
     if not candles: return []
@@ -330,8 +365,8 @@ def evaluate_47_70_engine(spot, spot_ema_val, atm_strike, chain):
     s_base = math.floor(spot / 100.0) * 100
     s_47 = s_base + 47
     s_70 = s_base + 70
-    s_up_tgt = s_base + 147     # +77 pts (e.g. 25270 -> 25347)
-    s_dn_tgt = s_base - 30      # -77 pts (e.g. 25247 -> 25170)
+    s_up_tgt = s_base + 147
+    s_dn_tgt = s_base - 30
 
     is_uptrend = spot >= spot_ema_val
 
@@ -466,6 +501,7 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
     if is_default_req and CACHE_STORE["market_data"] and (now - CACHE_STORE["market_time"]) < 2.5:
         return CACHE_STORE["market_data"]
 
+    ensure_angel_login()
     spot = CACHE_STORE["last_spot"]
     try:
         res = smartApi.ltpData("NSE", "Nifty 50", "99926000")
@@ -477,7 +513,7 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
 
     interval = TF_MAP.get(tf, "FIVE_MINUTE")
     spot_candles = get_spot_30d_candles(interval)
-    if spot_candles:
+    if spot_candles and CACHE_STORE["last_spot"] == 25855.45:
         spot = spot_candles[-1]["close"]
 
     spot_ema_list = calc_ema_series(spot_candles, 9)
@@ -490,24 +526,34 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
     strikes = [atm_strike + (i * 50) for i in range(-6, 7)]
     token_map = get_tokens_by_expiry_and_strikes(active_expiry, strikes)
 
-    tokens = []
-    for s in token_map.values():
-        if "CE" in s: tokens.append(s["CE"])
-        if "PE" in s: tokens.append(s["PE"])
-    live_quotes = fetch_angel_market_data(tokens)
+    token_infos = []
+    for s in strikes:
+        if "CE" in token_map.get(s, {}):
+            token_infos.append(token_map[s]["CE"])
+        if "PE" in token_map.get(s, {}):
+            token_infos.append(token_map[s]["PE"])
+
+    live_quotes = fetch_live_nfo_quotes(token_infos)
 
     chain = []
     for s in strikes:
-        ce_tok = token_map.get(s, {}).get("CE", "")
-        pe_tok = token_map.get(s, {}).get("PE", "")
-        fb_ce = max(10.0, round(140.55 - (s - spot) * 0.55, 2))
-        fb_pe = max(10.0, round(151.55 + (s - spot) * 0.55, 2))
+        ce_info_tok = token_map.get(s, {}).get("CE", {})
+        pe_info_tok = token_map.get(s, {}).get("PE", {})
+        ce_tok = ce_info_tok.get("token", "")
+        pe_tok = pe_info_tok.get("token", "")
 
-        ce_ltp, ce_oi = get_real_option_ltp(ce_tok, live_quotes, fb_ce)
-        pe_ltp, pe_oi = get_real_option_ltp(pe_tok, live_quotes, fb_pe)
+        ce_q = live_quotes.get(ce_tok) or CACHE_STORE["live_opt_cache"].get(ce_tok, {})
+        pe_q = live_quotes.get(pe_tok) or CACHE_STORE["live_opt_cache"].get(pe_tok, {})
+
+        ce_ltp = float(ce_q.get("ltp") or 0.0)
+        pe_ltp = float(pe_q.get("ltp") or 0.0)
+        ce_oi = int(ce_q.get("oi") or 0)
+        pe_oi = int(pe_q.get("oi") or 0)
 
         chain.append({
-            "strike": s, "ltp_ce": ce_ltp, "ltp_pe": pe_ltp,
+            "strike": s,
+            "ltp_ce": ce_ltp,
+            "ltp_pe": pe_ltp,
             "oi_ce_str": f"{round(ce_oi/100000, 2)}L" if ce_oi > 0 else "--",
             "oi_pe_str": f"{round(pe_oi/100000, 2)}L" if pe_oi > 0 else "--",
             "is_atm": (s == atm_strike),
@@ -520,17 +566,17 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
     active_ce = selected_ce_strike if selected_ce_strike > 0 else auto_ce
     active_pe = selected_pe_strike if selected_pe_strike > 0 else auto_pe
 
-    ce_token = token_map.get(active_ce, {}).get("CE", "")
-    pe_token = token_map.get(active_pe, {}).get("PE", "")
+    ce_token = token_map.get(active_ce, {}).get("CE", {}).get("token", "")
+    pe_token = token_map.get(active_pe, {}).get("PE", {}).get("token", "")
     ce_candles = fetch_30day_candles_for_token(ce_token, interval, "NFO") if ce_token else []
     pe_candles = fetch_30day_candles_for_token(pe_token, interval, "NFO") if pe_token else []
 
     if not ce_candles:
-        base_c = next((r["ltp_ce"] for r in chain if r["strike"] == active_ce), 140.55)
-        ce_candles = [{"time": c["time"], "ist_date": c["ist_date"], "open": round(max(5.0, base_c + (c["open"] - spot)*0.55), 2), "high": round(max(5.0, base_c + (c["high"] - spot)*0.55), 2), "low": round(max(5.0, base_c + (c["low"] - spot)*0.55), 2), "close": round(max(5.0, base_c + (c["close"] - spot)*0.55), 2)} for c in spot_candles]
+        base_c = next((r["ltp_ce"] for r in chain if r["strike"] == active_ce and r["ltp_ce"] > 0), 111.25)
+        ce_candles = [{"time": c["time"], "ist_date": c["ist_date"], "open": round(max(5.0, base_c + (c["open"] - spot)*0.5), 2), "high": round(max(5.0, base_c + (c["high"] - spot)*0.5), 2), "low": round(max(5.0, base_c + (c["low"] - spot)*0.5), 2), "close": round(max(5.0, base_c + (c["close"] - spot)*0.5), 2)} for c in spot_candles]
     if not pe_candles:
-        base_p = next((r["ltp_pe"] for r in chain if r["strike"] == active_pe), 151.55)
-        pe_candles = [{"time": c["time"], "ist_date": c["ist_date"], "open": round(max(5.0, base_p - (c["open"] - spot)*0.55), 2), "high": round(max(5.0, base_p - (c["low"] - spot)*0.55), 2), "low": round(max(5.0, base_p - (c["high"] - spot)*0.55), 2), "close": round(max(5.0, base_p - (c["close"] - spot)*0.55), 2)} for c in spot_candles]
+        base_p = next((r["ltp_pe"] for r in chain if r["strike"] == active_pe and r["ltp_pe"] > 0), 100.60)
+        pe_candles = [{"time": c["time"], "ist_date": c["ist_date"], "open": round(max(5.0, base_p - (c["open"] - spot)*0.5), 2), "high": round(max(5.0, base_p - (c["low"] - spot)*0.5), 2), "low": round(max(5.0, base_p - (c["high"] - spot)*0.5), 2), "close": round(max(5.0, base_p - (c["close"] - spot)*0.5), 2)} for c in spot_candles]
 
     spot_open = get_latest_day_open(spot_candles, spot)
     ce_open = get_latest_day_open(ce_candles, ce_candles[-1]["close"])
@@ -546,6 +592,7 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
         "active_expiry": active_expiry,
         "all_expiries": all_expiries[:6],
         "tokens_loaded": len(INSTRUMENT_CACHE),
+        "live_matched": len(live_quotes),
         "active_ce": active_ce,
         "active_pe": active_pe,
         "candles": spot_candles,
@@ -582,7 +629,6 @@ def get_daywise_backtest():
     if not candles:
         return {"days": [], "summary": {"total_days": 0, "total_trades": 0, "hits": 0, "sls": 0, "win_rate": 0, "net_pts": 0}}
 
-    # Calculate 9 EMA across full 30-day series to determine Green Zone (1 EMA > 9 EMA) & Red Zone (1 EMA < 9 EMA)
     ema9_series = calc_ema_series(candles, 9)
     ema9_map = {e["time"]: e["value"] for e in ema9_series}
 
@@ -609,7 +655,6 @@ def get_daywise_backtest():
         day_open = day_candles[0]["open"]
         day_close = day_candles[-1]["close"]
 
-        # Build that day's 4 levels UP and 4 levels DOWN from Day Open (09:15 IST)
         day_grid = generate_4up_4down_levels(day_open)
         levels_70 = [x["price"] for x in day_grid if x["type"] == "70"]
         levels_47 = [x["price"] for x in day_grid if x["type"] == "47"]
@@ -629,7 +674,6 @@ def get_daywise_backtest():
             is_green_zone = price > ema9
             is_red_zone = price < ema9
 
-            # 1. Manage Open Trade (77-pt Target vs 23-pt SL)
             if active_trade:
                 if active_trade["side"] == "UPTREND (CALL)":
                     if high >= active_trade["target"]:
@@ -652,7 +696,7 @@ def get_daywise_backtest():
                         total_sls += 1
                         net_pts += pts
                         active_trade = None
-                else:  # DOWNTREND (PUT)
+                else:
                     if low <= active_trade["target"]:
                         pts = round(active_trade["entry"] - active_trade["target"], 1)
                         active_trade["exit_time"] = t_str
@@ -674,19 +718,15 @@ def get_daywise_backtest():
                         net_pts += pts
                         active_trade = None
 
-            # 2. Check Entry ONLY with Green/Red Zone + Candle Close or Retest (max 2 quality trades/day)
             if not active_trade and len(trades_today) < 2 and "09:20" <= t_str <= "14:45":
-                # UPTREND: Must be in GREEN ZONE (price > 9 EMA)
                 if is_green_zone:
                     for l_70 in levels_70:
-                        # Condition A: Candle breaks & closes above 70 level (e.g. 25270)
                         breakout_close = (prev_c["close"] <= l_70 and price > l_70)
-                        # Condition B: Candle retests 70 level (low touches <= l_70 and closes > l_70)
                         retest_bounce = (prev_c["close"] > l_70 and low <= l_70 and price > l_70 and c["close"] >= c["open"])
 
                         if breakout_close or retest_bounce:
-                            l_47 = l_70 - 23          # e.g., 25247 (23 pts SL)
-                            tgt = l_70 + 77           # e.g., 25347 (+77 pts Target)
+                            l_47 = l_70 - 23
+                            tgt = l_70 + 77
                             trig_type = "Close Breakout" if breakout_close else "70 Retest"
                             active_trade = {
                                 "side": "UPTREND (CALL)",
@@ -701,17 +741,14 @@ def get_daywise_backtest():
                             }
                             break
 
-                # DOWNTREND: Must be in RED ZONE (price < 9 EMA)
                 if not active_trade and is_red_zone:
                     for l_47 in levels_47:
-                        # Condition A: Candle breaks & closes below 47 level (e.g. 25247)
                         breakdown_close = (prev_c["close"] >= l_47 and price < l_47)
-                        # Condition B: Candle retests 47 level from below (high touches >= l_47 and closes < l_47)
                         retest_reject = (prev_c["close"] < l_47 and high >= l_47 and price < l_47 and c["close"] <= c["open"])
 
                         if breakdown_close or retest_reject:
-                            l_70 = l_47 + 23          # e.g., 25270 (23 pts SL)
-                            tgt = l_47 - 77           # e.g., 25247 -> 25170 (+77 pts Target = next lower 70 level!)
+                            l_70 = l_47 + 23
+                            tgt = l_47 - 77
                             trig_type = "Close Breakdown" if breakdown_close else "47 Retest"
                             active_trade = {
                                 "side": "DOWNTREND (PUT)",
@@ -799,11 +836,11 @@ def reset_strategy_lock():
 @app.get("/api/test_telegram")
 def test_telegram():
     msg = (
-        "🟢 [TEST SIGNAL - CALL SIDE]\n"
-        "INDEX: NIFTY 50 | Price: 25607.20\n"
-        "Entry: >25670 | SL: 25647 | Target: 25747\n"
+        "🟢 [TEST SIGNAL - GREEN ZONE]\n"
+        "INDEX: NIFTY 50 | Price: 25855.45\n"
+        "Entry: >25870 | SL: 25847 | Target: 25947\n"
         "----------------------------------\n"
-        "STRIKE: 25600 CE | Price: 140.55\n"
+        "STRIKE: 25850 CE | Price: 111.25\n"
         "Entry: >170 | SL: 147 | Target: 247\n"
         "👉 સમજૂતી: 170 લેવલ ક્રોસ થાય ત્યારે Buy એન્ટ્રી લેવી અને SL 147 રાખવો."
     )
@@ -817,7 +854,7 @@ def test_telegram():
 TERMINAL_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
-    <title>Hari 47-70 Master Terminal (Every Day 4-Up / 4-Down Levels)</title>
+    <title>Hari 47-70 Master Terminal (Live Angel One Quotes)</title>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
@@ -1141,7 +1178,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                 let d = await res.json();
 
                 document.getElementById('spotBadge').innerText = `NIFTY 50: ₹${d.spot.toFixed(2)}`;
-                document.getElementById('tokenStatus').innerText = d.tokens_loaded > 0 ? `Live (${d.tokens_loaded} contracts)` : `Syncing...`;
+                document.getElementById('tokenStatus').innerText = d.live_matched > 0 ? `Live Angel (${d.live_matched} active)` : `Syncing (${d.tokens_loaded})...`;
 
                 if (!expiryInitialized && d.all_expiries && d.all_expiries.length > 0) {
                     const sel = document.getElementById('expSelect');
