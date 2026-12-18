@@ -90,6 +90,8 @@ CACHE_STORE = {
     "market_time": 0,
     "last_spot": 25855.45,
     "live_opt_cache": {},
+    "oi_baseline": {},       # Stores day's initial OI per token to compute OI Change
+    "oi_baseline_date": "",
     "spot_30d_candles": [],
     "spot_30d_time": 0,
     "opt_candle_cache": {}
@@ -151,7 +153,7 @@ def get_all_active_expiries():
         if dt and dt >= ist_today:
             exp_map[dt.strftime("%d%b%Y").upper()] = dt
     sorted_exps = [k for k, _ in sorted(exp_map.items(), key=lambda x: x[1])]
-    return sorted_exps if sorted_exps else ["01DEC2026", "08DEC2026", "15DEC2026"]
+    return sorted_exps if sorted_exps else ["22DEC2026", "29DEC2026", "05JAN2027"]
 
 def get_tokens_by_expiry_and_strikes(selected_expiry, strikes):
     token_map = {}
@@ -185,6 +187,11 @@ def fetch_live_nfo_quotes(token_infos):
     ensure_angel_login()
     results = {}
     tokens_list = [x["token"] for x in token_infos if x.get("token")]
+    today_str = get_current_ist_time().strftime("%Y-%m-%d")
+
+    if CACHE_STORE["oi_baseline_date"] != today_str:
+        CACHE_STORE["oi_baseline"] = {}
+        CACHE_STORE["oi_baseline_date"] = today_str
 
     try:
         res = smartApi.getMarketData("FULL", {"NFO": tokens_list[:40]})
@@ -195,8 +202,11 @@ def fetch_live_nfo_quotes(token_infos):
                 ltp_val = float(row.get("ltp") or 0.0)
                 oi_val = int(row.get("opnInterest") or 0)
                 if tok and ltp_val > 0:
-                    results[tok] = {"ltp": ltp_val, "oi": oi_val}
-                    CACHE_STORE["live_opt_cache"][tok] = {"ltp": ltp_val, "oi": oi_val}
+                    if tok not in CACHE_STORE["oi_baseline"] and oi_val > 0:
+                        CACHE_STORE["oi_baseline"][tok] = oi_val
+                    oi_chg = oi_val - CACHE_STORE["oi_baseline"].get(tok, oi_val)
+                    results[tok] = {"ltp": ltp_val, "oi": oi_val, "oi_chg": oi_chg}
+                    CACHE_STORE["live_opt_cache"][tok] = results[tok]
     except Exception as e:
         print("getMarketData error:", e)
 
@@ -480,6 +490,64 @@ def evaluate_47_70_engine(spot, spot_ema_val, atm_strike, chain):
 
     return best_ce["strike"], best_pe["strike"], ce_info, pe_info
 
+def compute_oi_confirmation(spot, chain):
+    s_base = math.floor(spot / 100.0) * 100
+    lvl_47 = s_base + 47
+    lvl_70 = s_base + 70
+
+    total_ce_oi = sum(r["oi_ce"] for r in chain)
+    total_pe_oi = sum(r["oi_pe"] for r in chain)
+    total_ce_chg = sum(r["oi_chg_ce"] for r in chain)
+    total_pe_chg = sum(r["oi_chg_pe"] for r in chain)
+
+    pcr = round(total_pe_oi / total_ce_oi, 2) if total_ce_oi > 0 else 1.0
+
+    # Find highest Call OI (Resistance) and highest Put OI (Support)
+    max_ce_row = max(chain, key=lambda x: x["oi_ce"]) if chain else {"strike": s_base + 100, "oi_ce": 0}
+    max_pe_row = max(chain, key=lambda x: x["oi_pe"]) if chain else {"strike": s_base, "oi_pe": 0}
+
+    if pcr >= 1.15 and total_pe_chg >= total_ce_chg:
+        signal = "STRONG BULLISH (CE SIDE)"
+        bias_color = "#15803d"
+        advice = (
+            f"👉 **તેજીના સંકેત (Uptrend):** Put Writers ({round(total_pe_oi/100000, 1)}L) એ Call Writers ({round(total_ce_oi/100000, 1)}L) કરતાં મજબૂત છે (PCR: {pcr}).\n"
+            f"• જો માર્કેટ **{lvl_70}** ઉપર બ્રેક કરે તો Call (CE) બાજુ મજબૂત બ્રેકઆઉટ આવવાની શક્યતા વધારે છે.\n"
+            f"• મોટો સપોર્ટ **{max_pe_row['strike']}** પર અને રઝિસ્ટન્સ **{max_ce_row['strike']}** પર છે."
+        )
+    elif pcr <= 0.85 and total_ce_chg >= total_pe_chg:
+        signal = "STRONG BEARISH (PE SIDE)"
+        bias_color = "#b91c1c"
+        advice = (
+            f"👉 **મંદીના સંકેત (Downtrend):** Call Writers ({round(total_ce_oi/100000, 1)}L) હાવી છે (PCR: {pcr}).\n"
+            f"• જો માર્કેટ **{lvl_47}** નીચે તૂટે તો Put (PE) બાજુ ઝડપી ઘટાડો આવવાની શક્યતા છે.\n"
+            f"• મોટો રઝિસ્ટન્સ **{max_ce_row['strike']}** પર અને સપોર્ટ **{max_pe_row['strike']}** પર છે."
+        )
+    else:
+        signal = "NEUTRAL / WAIT FOR BREAKOUT"
+        bias_color = "#b45309"
+        advice = (
+            f"👉 **બંને બાજુ ટક્કર (Sideways / Rangebound):** અત્યારે Call અને Put OI લગભગ સરખા છે (PCR: {pcr}).\n"
+            f"• **{lvl_70}** ઉપર 5-મિનિટની કેન્ડલ ક્લોઝ થાય તો જ CE લેવું, અને **{lvl_47}** નીચે ક્લોઝ થાય તો જ PE લેવું.\n"
+            f"• મોટો સપોર્ટ **{max_pe_row['strike']}** અને રઝિસ્ટન્સ **{max_ce_row['strike']}** પર છે."
+        )
+
+    return {
+        "total_ce_oi": total_ce_oi,
+        "total_pe_oi": total_pe_oi,
+        "total_ce_oi_str": f"{round(total_ce_oi/100000, 2)}L",
+        "total_pe_oi_str": f"{round(total_pe_oi/100000, 2)}L",
+        "total_ce_chg_str": f"{round(total_ce_chg/100000, 2)}L",
+        "total_pe_chg_str": f"{round(total_pe_chg/100000, 2)}L",
+        "pcr": pcr,
+        "max_ce_strike": max_ce_row["strike"],
+        "max_pe_strike": max_pe_row["strike"],
+        "lvl_47": lvl_47,
+        "lvl_70": lvl_70,
+        "signal": signal,
+        "bias_color": bias_color,
+        "advice": advice
+    }
+
 # ==================== 5. MAIN API ENDPOINT ====================
 @app.get("/api/market_data")
 def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 0, selected_pe_strike: int = 0):
@@ -536,19 +604,28 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
         pe_ltp = float(pe_q.get("ltp") or 0.0)
         ce_oi = int(ce_q.get("oi") or 0)
         pe_oi = int(pe_q.get("oi") or 0)
+        ce_chg = int(ce_q.get("oi_chg") or 0)
+        pe_chg = int(pe_q.get("oi_chg") or 0)
 
         chain.append({
             "strike": s,
             "ltp_ce": ce_ltp,
             "ltp_pe": pe_ltp,
+            "oi_ce": ce_oi,
+            "oi_pe": pe_oi,
+            "oi_chg_ce": ce_chg,
+            "oi_chg_pe": pe_chg,
             "oi_ce_str": f"{round(ce_oi/100000, 2)}L" if ce_oi > 0 else "--",
             "oi_pe_str": f"{round(pe_oi/100000, 2)}L" if pe_oi > 0 else "--",
+            "oi_chg_ce_str": f"{round(ce_chg/100000, 2)}L" if ce_oi > 0 else "--",
+            "oi_chg_pe_str": f"{round(pe_chg/100000, 2)}L" if pe_oi > 0 else "--",
             "is_atm": (s == atm_strike),
             "in_47_350_ce": (47.0 <= ce_ltp <= 350.0),
             "in_47_350_pe": (47.0 <= pe_ltp <= 350.0)
         })
 
     auto_ce, auto_pe, ce_info, pe_info = evaluate_47_70_engine(spot, spot_ema_val, atm_strike, chain)
+    oi_summary = compute_oi_confirmation(spot, chain)
 
     active_ce = selected_ce_strike if selected_ce_strike > 0 else auto_ce
     active_pe = selected_pe_strike if selected_pe_strike > 0 else auto_pe
@@ -589,6 +666,7 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
         "pe_candles": pe_candles,
         "pe_ema9": calc_ema_series(pe_candles, 9),
         "chain": chain,
+        "oi_summary": oi_summary,
         "day_segments": {
             "spot": build_per_day_segments(spot_candles),
             "ce": build_per_day_segments(ce_candles),
@@ -837,11 +915,11 @@ def test_telegram():
     STRATEGY_STATE["alert_logs"].insert(0, {"time": ist_time, "msg": f"{msg}\n({status_txt})", "key": f"TEST_{int(time.time())}"})
     return res
 
-# ==================== 8. PAGE 1: WHITE SCREEN 3-CHART TERMINAL (LIVE CANDLE COUNTDOWN BELOW PRICE) ====================
+# ==================== 8. PAGE 1: WHITE SCREEN 3-CHART TERMINAL + RIGHT-SIDE OI BARS ====================
 TERMINAL_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
-    <title>Hari 47-70 Master Terminal (Live Candle Countdown Timer)</title>
+    <title>Hari 47-70 Master Terminal (Chart OI Bars + Live Countdown)</title>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
@@ -865,7 +943,30 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
         
         .chart-lbl { position: absolute; top: 6px; left: 10px; font-size: 11.5px; font-weight: 800; z-index: 10; pointer-events: none; background: rgba(255,255,255,0.92); padding: 3px 8px; border-radius: 4px; border: 1px solid #cbd5e1; }
 
-        /* Live Candle Countdown Tag positioned directly below running price on right price axis */
+        /* Right-Side Horizontal OI Profile Bars Overlay (exact match to screenshot) */
+        #spot_oi_overlay {
+            position: absolute;
+            top: 0;
+            right: 68px; /* Keep clear of right price scale */
+            bottom: 24px;
+            width: 190px;
+            pointer-events: none;
+            z-index: 6;
+            overflow: hidden;
+        }
+        .oi-bar-pair {
+            position: absolute;
+            right: 0;
+            width: 100%;
+            display: flex;
+            flex-direction: column;
+            align-items: flex-end;
+            transform: translateY(-50%);
+            gap: 1px;
+        }
+        .oi-bar-ce { height: 7px; background: rgba(239, 68, 68, 0.72); border-radius: 2px 0 0 2px; transition: width 0.25s ease; }
+        .oi-bar-pe { height: 7px; background: rgba(16, 185, 129, 0.72); border-radius: 2px 0 0 2px; transition: width 0.25s ease; }
+
         .price-timer-tag {
             position: absolute;
             right: 4px;
@@ -921,6 +1022,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
             </label>
         </div>
         <div style="display:flex; gap:6px; align-items:center;">
+            <a href="/oi" class="btn-ctrl" style="background:#dcfce7; border-color:#16a34a; color:#15803d; font-weight:900;">📊 OI Radar & Confirmation</a>
             <a href="/backtest" class="btn-ctrl" style="background:#fef3c7; border-color:#f59e0b; color:#92400e; font-weight:900;">📅 30-Day Backtest</a>
             <select id="tfSelect" class="btn-ctrl" onchange="fetchTerminal(true)">
                 <option value="1m">1m</option>
@@ -937,8 +1039,9 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
     <div class="workspace">
         <div class="charts-column">
             <div class="spot-card">
-                <div class="chart-lbl" id="lbl_spot" style="color:#0369a1;">NIFTY 50 SPOT (30 DAYS) • EVERY DAY 09:15 OPEN -> 4-UP & 4-DOWN (47/70)</div>
+                <div class="chart-lbl" id="lbl_spot" style="color:#0369a1;">NIFTY 50 SPOT (30 DAYS) • 47/70 LEVELS + LIVE OI BARS</div>
                 <div id="chart_spot" class="chart-box"></div>
+                <div id="spot_oi_overlay"></div>
                 <div id="timer_spot" class="price-timer-tag">--:--</div>
             </div>
             <div class="opt-row">
@@ -984,7 +1087,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
             </div>
 
             <div class="chain-header">
-                <span>OPTION CHAIN (CE પર ક્લિક = CE ચાર્ટ | PE પર ક્લિક = PE ચાર્ટ)</span>
+                <span>OPTION CHAIN (CE = CE ચાર્ટ | PE = PE ચાર્ટ)</span>
                 <span style="font-size:10.5px; color:#475569;" id="tokenStatus">Live Feed</span>
             </div>
             <div class="chain-scroll">
@@ -1077,8 +1180,36 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
         let sLatestLines = [], ceLatestLines = [], peLatestLines = [];
         let selectedCE = 0, selectedPE = 0;
         let expiryInitialized = false;
+        let latestChainData = [];
 
-        // Live 1-second Candle Countdown Timer directly below each chart's running price
+        // Draw horizontal OI Bars directly aligned to strikes on Spot Chart
+        function renderSpotOIBarsOverlay() {
+            const overlay = document.getElementById('spot_oi_overlay');
+            if (!overlay || !latestChainData || latestChainData.length === 0) return;
+
+            let maxOi = 1;
+            latestChainData.forEach(r => {
+                if (r.oi_ce > maxOi) maxOi = r.oi_ce;
+                if (r.oi_pe > maxOi) maxOi = r.oi_pe;
+            });
+
+            const maxH = document.getElementById('chart_spot').clientHeight || 300;
+            let html = '';
+
+            latestChainData.forEach(r => {
+                const y = spotObj.candleSeries.priceToCoordinate(r.strike);
+                if (y !== null && y >= 10 && y <= maxH - 25) {
+                    const cePct = Math.round((r.oi_ce / maxOi) * 100);
+                    const pePct = Math.round((r.oi_pe / maxOi) * 100);
+                    html += `<div class="oi-bar-pair" style="top:${y}px;">
+                        <div class="oi-bar-ce" style="width:${cePct}%;" title="${r.strike} CE OI: ${r.oi_ce_str}"></div>
+                        <div class="oi-bar-pe" style="width:${pePct}%;" title="${r.strike} PE OI: ${r.oi_pe_str}"></div>
+                    </div>`;
+                }
+            });
+            overlay.innerHTML = html;
+        }
+
         function updateLiveCandleTimers() {
             const tf = document.getElementById('tfSelect').value;
             const tfSecMap = { "1m": 60, "3m": 180, "5m": 300, "15m": 900 };
@@ -1102,7 +1233,6 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                     const maxH = item.box.clientHeight || 220;
                     if (yCoord !== null && yCoord >= 0 && yCoord <= maxH) {
                         item.el.innerText = timerText;
-                        // Position directly below the running LTP badge on the right price scale
                         const topPos = Math.min(maxH - 22, Math.max(24, yCoord + 11));
                         item.el.style.top = topPos + 'px';
                         item.el.style.display = 'block';
@@ -1111,8 +1241,11 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                     }
                 }
             });
+            renderSpotOIBarsOverlay();
         }
         setInterval(updateLiveCandleTimers, 1000);
+
+        spotObj.chart.timeScale().subscribeVisibleLogicalRangeChange(() => { renderSpotOIBarsOverlay(); });
 
         function updateLatestAxisBadges(series, existingLines, latestSeg, activeTarget = 0) {
             existingLines.forEach(l => series.removePriceLine(l));
@@ -1238,6 +1371,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                     expiryInitialized = true;
                 }
 
+                latestChainData = d.chain || [];
                 renderDailySegmentedChart(spotObj, d.candles, d.spot_ema9, d.day_segments.spot, sLatestLines, 0);
 
                 if (d.ce_candles && d.ce_candles.length > 0) {
@@ -1278,6 +1412,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                         }
                     }
                 }
+                renderSpotOIBarsOverlay();
 
                 document.getElementById('radarBody').innerHTML = `
                     <tr>
@@ -1337,7 +1472,185 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
 </html>
 """
 
-# ==================== 9. PAGE 2: ZONE + RETEST/CLOSE 30-DAY BACKTEST PAGE ====================
+# ==================== 9. PAGE 2: OI ANALYSIS, OI CHANGE & 47-70 CONFIRMATION PAGE ====================
+OI_PAGE_HTML = r"""<!DOCTYPE html>
+<html lang="gu">
+<head>
+    <title>Hari 47-70 OI Radar & Breakout Confirmation</title>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+        body { background: #f8fafc; color: #0f172a; padding: 14px 18px; }
+        .top-bar { display: flex; justify-content: space-between; align-items: center; background: #ffffff; padding: 12px 18px; border-radius: 8px; border: 1.5px solid #cbd5e1; margin-bottom: 14px; }
+        .btn-back { background: #0284c7; color: #fff; text-decoration: none; padding: 7px 14px; border-radius: 6px; font-weight: 800; font-size: 13px; }
+        
+        .stats-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 14px; }
+        .stat-card { background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 8px; padding: 12px; text-align: center; }
+        .stat-lbl { font-size: 11px; color: #64748b; font-weight: 800; }
+        .stat-val { font-size: 19px; font-weight: 900; margin-top: 4px; }
+
+        .main-grid { display: grid; grid-template-columns: 1.2fr 1fr; gap: 14px; margin-bottom: 14px; }
+        .card { background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 8px; padding: 12px; }
+        .card-title { font-size: 13.5px; font-weight: 900; color: #0369a1; margin-bottom: 10px; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; display: flex; justify-content: space-between; }
+
+        table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+        th { background: #e2e8f0; color: #1e293b; padding: 8px 4px; text-align: center; font-weight: 900; }
+        td { padding: 7px 4px; border-bottom: 1px solid #e2e8f0; text-align: center; font-weight: 700; }
+        .atm-row { background: #fef3c7 !important; font-weight: 900; border-top: 1.5px solid #f59e0b; border-bottom: 1.5px solid #f59e0b; }
+
+        /* Standing Vertical OI Bar Chart */
+        .bar-chart-wrap { display: flex; align-items: flex-end; justify-content: space-around; height: 260px; padding: 10px 6px 26px 6px; border-bottom: 2px solid #94a3b8; gap: 6px; }
+        .bar-group { display: flex; flex-direction: column; align-items: center; flex: 1; height: 100%; justify-content: flex-end; position: relative; }
+        .bars-pair { display: flex; align-items: flex-end; gap: 2px; height: 100%; width: 100%; justify-content: center; }
+        .v-bar-ce { width: 42%; background: #ef4444; border-radius: 3px 3px 0 0; min-height: 2px; transition: height 0.3s; }
+        .v-bar-pe { width: 42%; background: #10b981; border-radius: 3px 3px 0 0; min-height: 2px; transition: height 0.3s; }
+        .bar-strike { position: absolute; bottom: -22px; font-size: 10.5px; font-weight: 800; color: #334155; }
+
+        /* Bottom Advisory / Sallah Box */
+        .advice-box {
+            background: #eff6ff;
+            border: 2px solid #3b82f6;
+            border-radius: 8px;
+            padding: 14px 18px;
+        }
+        .advice-hdr { font-size: 15px; font-weight: 900; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; }
+        .advice-body { font-size: 14.5px; font-weight: 700; line-height: 1.65; color: #0f172a; white-space: pre-line; }
+        .signal-pill { padding: 4px 12px; border-radius: 20px; color: #ffffff; font-size: 12.5px; font-weight: 900; }
+    </style>
+</head>
+<body>
+    <div class="top-bar">
+        <div>
+            <h2 style="color:#0369a1; font-size:18px;">📊 HARI 47-70 — LIVE OI, OI CHANGE & BREAKOUT CONFIRMATION RADAR</h2>
+            <p style="font-size:12px; color:#64748b; margin-top:2px;" id="subInfo">Loading live Angel One Option Interest data...</p>
+        </div>
+        <div style="display:flex; gap:8px;">
+            <a href="/backtest" class="btn-back" style="background:#f59e0b;">📅 Backtest</a>
+            <a href="/" class="btn-back">⬅️ Back to 3-Charts Terminal</a>
+        </div>
+    </div>
+
+    <div class="stats-grid">
+        <div class="stat-card"><div class="stat-lbl">NIFTY 50 SPOT</div><div class="stat-val" style="color:#0284c7;" id="oiSpot">--</div></div>
+        <div class="stat-card"><div class="stat-lbl">TOTAL CALL OI (CHG)</div><div class="stat-val" style="color:#dc2626;" id="oiTotalCe">--</div></div>
+        <div class="stat-card"><div class="stat-lbl">TOTAL PUT OI (CHG)</div><div class="stat-val" style="color:#16a34a;" id="oiTotalPe">--</div></div>
+        <div class="stat-card"><div class="stat-lbl">PCR (PUT / CALL RATIO)</div><div class="stat-val" id="oiPcr">--</div></div>
+        <div class="stat-card"><div class="stat-lbl">47 / 70 LEVELS</div><div class="stat-val" style="color:#b45309;" id="oi4770">--</div></div>
+    </div>
+
+    <div class="main-grid">
+        <div class="card">
+            <div class="card-title">
+                <span>STRIKE-WISE TOTAL OI & OI CHANGE</span>
+                <span style="font-size:11px; color:#64748b;">Red = Call (Resistance) | Green = Put (Support)</span>
+            </div>
+            <table>
+                <thead>
+                    <tr>
+                        <th style="color:#dc2626;">CE OI CHG</th>
+                        <th style="color:#dc2626;">TOTAL CE OI</th>
+                        <th>CE LTP</th>
+                        <th>STRIKE</th>
+                        <th>PE LTP</th>
+                        <th style="color:#16a34a;">TOTAL PE OI</th>
+                        <th style="color:#16a34a;">PE OI CHG</th>
+                    </tr>
+                </thead>
+                <tbody id="oiTableBody"></tbody>
+            </table>
+        </div>
+
+        <div class="card">
+            <div class="card-title">
+                <span>📊 STANDING OI BAR CONFIRMATION CHART</span>
+                <span style="font-size:11px; color:#64748b;">■ Call OI &nbsp; <span style="color:#10b981;">■ Put OI</span></span>
+            </div>
+            <div class="bar-chart-wrap" id="oiBarChart"></div>
+            <div style="margin-top:26px; font-size:12px; color:#475569; text-align:center; font-weight:800;" id="srInfo">Support: -- | Resistance: --</div>
+        </div>
+    </div>
+
+    <!-- Bottom Gujarati Advisory Box (Sallah Box) -->
+    <div class="advice-box" id="adviceBox">
+        <div class="advice-hdr">
+            <span>💡 47-70 OI કન્ફર્મેશન અને સલાહ બોક્સ (Live Market View)</span>
+            <span class="signal-pill" id="signalPill" style="background:#64748b;">SCANNING...</span>
+        </div>
+        <div class="advice-body" id="adviceText">લાઈવ OI ડેટાનું વિશ્લેષણ થઈ રહ્યું છે...</div>
+    </div>
+
+    <script>
+        async function loadOIData() {
+            try {
+                const res = await fetch('/api/market_data?tf=5m');
+                const d = await res.json();
+                const s = d.oi_summary;
+                const chain = d.chain || [];
+
+                document.getElementById('subInfo').innerText = `Expiry: ${d.active_expiry} | ATM Strike: ${d.atm_strike} | Updated Live every 3 sec`;
+                document.getElementById('oiSpot').innerText = `₹${d.spot.toFixed(2)}`;
+                document.getElementById('oiTotalCe').innerText = `${s.total_ce_oi_str} (${s.total_ce_chg_str})`;
+                document.getElementById('oiTotalPe').innerText = `${s.total_pe_oi_str} (${s.total_pe_chg_str})`;
+                document.getElementById('oiPcr').innerText = s.pcr;
+                document.getElementById('oiPcr').style.color = s.pcr >= 1.1 ? '#16a34a' : (s.pcr <= 0.9 ? '#dc2626' : '#b45309');
+                document.getElementById('oi4770').innerText = `${s.lvl_47} / ${s.lvl_70}`;
+                document.getElementById('srInfo').innerText = `🟢 મોટો સપોર્ટ (Max Put OI): ${s.max_pe_strike}  |  🔴 મોટો રઝિસ્ટન્સ (Max Call OI): ${s.max_ce_strike}`;
+
+                // Table
+                let tblHtml = '';
+                chain.forEach(r => {
+                    const cls = r.is_atm ? 'atm-row' : '';
+                    tblHtml += `<tr class="${cls}">
+                        <td style="color:#dc2626;">${r.oi_chg_ce_str}</td>
+                        <td style="color:#b91c1c;"><b>${r.oi_ce_str}</b></td>
+                        <td>₹${r.ltp_ce.toFixed(1)}</td>
+                        <td style="background:#f1f5f9; font-weight:900;">${r.strike}</td>
+                        <td>₹${r.ltp_pe.toFixed(1)}</td>
+                        <td style="color:#15803d;"><b>${r.oi_pe_str}</b></td>
+                        <td style="color:#16a34a;">${r.oi_chg_pe_str}</td>
+                    </tr>`;
+                });
+                document.getElementById('oiTableBody').innerHTML = tblHtml;
+
+                // Standing Vertical OI Bars (ATM +/- 4 strikes)
+                const focus = chain.filter(r => Math.abs(r.strike - d.atm_strike) <= 200);
+                let maxOi = 1;
+                focus.forEach(r => {
+                    if (r.oi_ce > maxOi) maxOi = r.oi_ce;
+                    if (r.oi_pe > maxOi) maxOi = r.oi_pe;
+                });
+
+                let barsHtml = '';
+                focus.forEach(r => {
+                    const ceH = Math.round((r.oi_ce / maxOi) * 100);
+                    const peH = Math.round((r.oi_pe / maxOi) * 100);
+                    barsHtml += `<div class="bar-group">
+                        <div class="bars-pair">
+                            <div class="v-bar-ce" style="height:${ceH}%;" title="${r.strike} CE OI: ${r.oi_ce_str}"></div>
+                            <div class="v-bar-pe" style="height:${peH}%;" title="${r.strike} PE OI: ${r.oi_pe_str}"></div>
+                        </div>
+                        <div class="bar-strike">${r.strike}</div>
+                    </div>`;
+                });
+                document.getElementById('oiBarChart').innerHTML = barsHtml;
+
+                // Signal & Gujarati Advisory Box
+                const pill = document.getElementById('signalPill');
+                pill.innerText = s.signal;
+                pill.style.background = s.bias_color;
+                document.getElementById('adviceBox').style.borderColor = s.bias_color;
+                document.getElementById('adviceText').innerHTML = s.advice.replace(/\*\*(.*?)\*\*/g, '<b>$1</b>');
+            } catch (e) {}
+        }
+        loadOIData();
+        setInterval(loadOIData, 3000);
+    </script>
+</body>
+</html>
+"""
+
+# ==================== 10. PAGE 3: ZONE + RETEST/CLOSE 30-DAY BACKTEST PAGE ====================
 BACKTEST_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
@@ -1456,6 +1769,10 @@ BACKTEST_HTML = r"""<!DOCTYPE html>
 @app.get("/", response_class=HTMLResponse)
 def page_3charts():
     return HTMLResponse(content=TERMINAL_HTML, headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
+
+@app.get("/oi", response_class=HTMLResponse)
+def page_oi_radar():
+    return HTMLResponse(content=OI_PAGE_HTML, headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
 
 @app.get("/backtest", response_class=HTMLResponse)
 def page_backtest():
