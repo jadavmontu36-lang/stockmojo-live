@@ -962,8 +962,8 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
             transform: translateY(-50%);
             gap: 1px;
         }
-        .oi-bar-ce { height: 7px; background: rgba(239, 68, 68, 0.72); border-radius: 2px 0 0 2px; transition: width 0.25s ease; }
-        .oi-bar-pe { height: 7px; background: rgba(16, 185, 129, 0.72); border-radius: 2px 0 0 2px; transition: width 0.25s ease; }
+        .oi-bar-ce { height: 7px; background: rgba(239, 68, 68, 0.72); border-radius: 2px 0 0 2px; }
+        .oi-bar-pe { height: 7px; background: rgba(16, 185, 129, 0.72); border-radius: 2px 0 0 2px; }
 
         .price-timer-tag {
             position: absolute;
@@ -1111,8 +1111,8 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
             autoSize: true,
             layout: { background: { color: '#ffffff' }, textColor: '#0f172a', fontSize: 11 },
             grid: { vertLines: { color: '#f1f5f9' }, horzLines: { color: '#f1f5f9' } },
-            rightPriceScale: { borderColor: '#94a3b8', visible: true, autoScale: true },
-            timeScale: { borderColor: '#94a3b8', timeVisible: true }
+            rightPriceScale: { borderColor: '#94a3b8', visible: true, autoScale: true, scaleMargins: { top: 0.08, bottom: 0.08 } },
+            timeScale: { borderColor: '#94a3b8', timeVisible: true, rightOffset: 8 }
         };
         const cOpts = { upColor: '#16a34a', downColor: '#dc2626', borderUpColor: '#16a34a', borderDownColor: '#dc2626', wickUpColor: '#16a34a', wickDownColor: '#dc2626' };
 
@@ -1180,6 +1180,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
         let selectedCE = 0, selectedPE = 0;
         let expiryInitialized = false;
         let latestChainData = [];
+        let lastRenderKey = "";
 
         function renderSpotOIBarsOverlay() {
             const overlay = document.getElementById('spot_oi_overlay');
@@ -1243,7 +1244,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
         }
         setInterval(updateLiveCandleTimers, 1000);
 
-        spotObj.chart.timeScale().subscribeVisibleLogicalRangeChange(() => { renderSpotOIBarsOverlay(); });
+        spotObj.chart.timeScale().subscribeVisibleLogicalRangeChange(() => { requestAnimationFrame(renderSpotOIBarsOverlay); });
 
         function updateLatestAxisBadges(series, existingLines, latestSeg, activeTarget = 0) {
             existingLines.forEach(l => series.removePriceLine(l));
@@ -1370,25 +1371,30 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                 }
 
                 latestChainData = d.chain || [];
-                renderDailySegmentedChart(spotObj, d.candles, d.spot_ema9, d.day_segments.spot, sLatestLines, 0);
+                const lastSpotC = d.candles && d.candles.length ? d.candles[d.candles.length - 1] : null;
+                const newKey = `${tf}_${d.active_ce}_${d.active_pe}_${lastSpotC ? lastSpotC.time : 0}_${lastSpotC ? lastSpotC.close : 0}_${d.candles ? d.candles.length : 0}`;
+                if (fit || newKey !== lastRenderKey) {
+                    lastRenderKey = newKey;
+                    renderDailySegmentedChart(spotObj, d.candles, d.spot_ema9, d.day_segments.spot, sLatestLines, 0);
 
-                if (d.ce_candles && d.ce_candles.length > 0) {
-                    const lastCe = d.ce_candles[d.ce_candles.length - 1].close;
-                    document.getElementById('lbl_ce').innerText = `CALL: ${d.active_ce} CE (₹${lastCe}) • ${d.levels.ce.status}`;
-                    renderDailySegmentedChart(ceObj, d.ce_candles, d.ce_ema9, d.day_segments.ce, ceLatestLines, d.levels.ce.target);
-                }
+                    if (d.ce_candles && d.ce_candles.length > 0) {
+                        const lastCe = d.ce_candles[d.ce_candles.length - 1].close;
+                        document.getElementById('lbl_ce').innerText = `CALL: ${d.active_ce} CE (₹${lastCe}) • ${d.levels.ce.status}`;
+                        renderDailySegmentedChart(ceObj, d.ce_candles, d.ce_ema9, d.day_segments.ce, ceLatestLines, d.levels.ce.target);
+                    }
 
-                if (d.pe_candles && d.pe_candles.length > 0) {
-                    const lastPe = d.pe_candles[d.pe_candles.length - 1].close;
-                    document.getElementById('lbl_pe').innerText = `PUT: ${d.active_pe} PE (₹${lastPe}) • ${d.levels.pe.status}`;
-                    renderDailySegmentedChart(peObj, d.pe_candles, d.pe_ema9, d.day_segments.pe, peLatestLines, d.levels.pe.target);
+                    if (d.pe_candles && d.pe_candles.length > 0) {
+                        const lastPe = d.pe_candles[d.pe_candles.length - 1].close;
+                        document.getElementById('lbl_pe').innerText = `PUT: ${d.active_pe} PE (₹${lastPe}) • ${d.levels.pe.status}`;
+                        renderDailySegmentedChart(peObj, d.pe_candles, d.pe_ema9, d.day_segments.pe, peLatestLines, d.levels.pe.target);
+                    }
                 }
 
                 if (fit) {
                     if (fitTarget === 'ALL') {
                         const totalBars = d.candles ? d.candles.length : 0;
                         if (totalBars > 85) {
-                            spotObj.chart.timeScale().setVisibleLogicalRange({ from: totalBars - 85, to: totalBars + 3 });
+                            spotObj.chart.timeScale().setVisibleLogicalRange({ from: totalBars - 85, to: totalBars + 6 });
                         } else {
                             spotObj.chart.timeScale().fitContent();
                         }
@@ -1396,7 +1402,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                     if (fitTarget === 'ALL' || fitTarget === 'CE') {
                         const ceBars = d.ce_candles ? d.ce_candles.length : 0;
                         if (ceBars > 85) {
-                            ceObj.chart.timeScale().setVisibleLogicalRange({ from: ceBars - 85, to: ceBars + 3 });
+                            ceObj.chart.timeScale().setVisibleLogicalRange({ from: ceBars - 85, to: ceBars + 6 });
                         } else {
                             ceObj.chart.timeScale().fitContent();
                         }
@@ -1404,7 +1410,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                     if (fitTarget === 'ALL' || fitTarget === 'PE') {
                         const peBars = d.pe_candles ? d.pe_candles.length : 0;
                         if (peBars > 85) {
-                            peObj.chart.timeScale().setVisibleLogicalRange({ from: peBars - 85, to: peBars + 3 });
+                            peObj.chart.timeScale().setVisibleLogicalRange({ from: peBars - 85, to: peBars + 6 });
                         } else {
                             peObj.chart.timeScale().fitContent();
                         }
@@ -1500,8 +1506,8 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
         .bar-chart-wrap { display: flex; align-items: flex-end; justify-content: space-around; height: 260px; padding: 10px 6px 26px 6px; border-bottom: 2px solid #94a3b8; gap: 6px; }
         .bar-group { display: flex; flex-direction: column; align-items: center; flex: 1; height: 100%; justify-content: flex-end; position: relative; }
         .bars-pair { display: flex; align-items: flex-end; gap: 2px; height: 100%; width: 100%; justify-content: center; }
-        .v-bar-ce { width: 42%; background: #ef4444; border-radius: 3px 3px 0 0; min-height: 2px; transition: height 0.3s; }
-        .v-bar-pe { width: 42%; background: #10b981; border-radius: 3px 3px 0 0; min-height: 2px; transition: height 0.3s; }
+        .v-bar-ce { width: 42%; background: #ef4444; border-radius: 3px 3px 0 0; min-height: 2px; }
+        .v-bar-pe { width: 42%; background: #10b981; border-radius: 3px 3px 0 0; min-height: 2px; }
         .bar-strike { position: absolute; bottom: -22px; font-size: 10.5px; font-weight: 800; color: #334155; }
 
         .advice-box {
@@ -1643,7 +1649,7 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
 </html>
 """
 
-# ==================== 10. PAGE 3: FULL-SCREEN INDEX + CE/PE + DYNAMIC REPLAY OI BARS + OPTION CHAIN TOGGLE ====================
+# ==================== 10. PAGE 3: FULL-SCREEN INDEX + CE/PE + SMOOTH 60FPS REPLAY + OPTION CHAIN TOGGLE ====================
 REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
@@ -1764,8 +1770,9 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
             transform: translateY(-50%);
             gap: 1.5px;
         }
-        .oi-bar-ce { height: 8px; background: rgba(239, 68, 68, 0.78); border-radius: 2px 0 0 2px; transition: width 0.18s ease; }
-        .oi-bar-pe { height: 8px; background: rgba(16, 185, 129, 0.78); border-radius: 2px 0 0 2px; transition: width 0.18s ease; }
+        /* No transition so bars stay tightly locked to price levels during scroll/zoom */
+        .oi-bar-ce { height: 8px; background: rgba(239, 68, 68, 0.78); border-radius: 2px 0 0 2px; }
+        .oi-bar-pe { height: 8px; background: rgba(16, 185, 129, 0.78); border-radius: 2px 0 0 2px; }
 
         .price-timer-tag {
             position: absolute;
@@ -1870,8 +1877,15 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
             autoSize: true,
             layout: { background: { color: '#ffffff' }, textColor: '#0f172a', fontSize: 11 },
             grid: { vertLines: { color: '#f1f5f9' }, horzLines: { color: '#f1f5f9' } },
-            rightPriceScale: { borderColor: '#94a3b8', visible: true, autoScale: true },
-            timeScale: { borderColor: '#94a3b8', timeVisible: true }
+            rightPriceScale: {
+                borderColor: '#94a3b8',
+                visible: true,
+                autoScale: true,
+                scaleMargins: { top: 0.08, bottom: 0.08 }
+            },
+            timeScale: { borderColor: '#94a3b8', timeVisible: true, rightOffset: 8 },
+            handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true },
+            handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true }
         };
         const cOpts = { upColor: '#16a34a', downColor: '#dc2626', borderUpColor: '#16a34a', borderDownColor: '#dc2626', wickUpColor: '#16a34a', wickDownColor: '#dc2626' };
 
@@ -1899,6 +1913,22 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
         let selectedCE = 0, selectedPE = 0;
         let isChainOpen = false;
         let isReplayMode = false, isReplayPlaying = false, replayTimer = null, replayIndex = 0;
+        let lastRenderKey = "";
+        let rafPending = false;
+
+        function scheduleSmoothOverlay() {
+            if (rafPending) return;
+            rafPending = true;
+            requestAnimationFrame(() => {
+                rafPending = false;
+                if (isReplayMode && fullPayload && fullPayload.candles && replayIndex > 0) {
+                    renderFsOIBars(fullPayload.candles[replayIndex - 1].close, replayIndex, fullPayload.candles.length);
+                } else {
+                    renderFsOIBars();
+                }
+                updateTimerPositionsOnly();
+            });
+        }
 
         function toggleOptionChain() {
             isChainOpen = !isChainOpen;
@@ -1913,13 +1943,7 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
                 btn.classList.remove('chain-on');
                 btn.innerText = '📋 Option Chain: OFF';
             }
-            setTimeout(() => {
-                if (isReplayMode && fullPayload && fullPayload.candles && replayIndex > 0) {
-                    renderFsOIBars(fullPayload.candles[replayIndex - 1].close, replayIndex, fullPayload.candles.length);
-                } else {
-                    renderFsOIBars();
-                }
-            }, 150);
+            setTimeout(scheduleSmoothOverlay, 120);
         }
 
         function clickFsCE(stk) { selectedCE = stk; loadFullScreenData(true, 'CE'); }
@@ -2036,7 +2060,7 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
             }
         }
 
-        function updateTimers() {
+        function updateTimerPositionsOnly() {
             const period = { "1m": 60, "3m": 180, "5m": 300, "15m": 900 }[document.getElementById('fsTfSelect').value] || 300;
             const rem = period - (Math.floor(Date.now() / 1000) % period);
             const txt = `${String(Math.floor(rem/60)).padStart(2,'0')}:${String(rem%60).padStart(2,'0')}`;
@@ -2055,20 +2079,12 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
                     }
                 }
             });
-            if (isReplayMode && fullPayload && fullPayload.candles && replayIndex > 0) {
-                renderFsOIBars(fullPayload.candles[replayIndex - 1].close, replayIndex, fullPayload.candles.length);
-            } else {
-                renderFsOIBars();
-            }
         }
-        setInterval(updateTimers, 1000);
-        fsSpot.chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
-            if (isReplayMode && fullPayload && fullPayload.candles && replayIndex > 0) {
-                renderFsOIBars(fullPayload.candles[replayIndex - 1].close, replayIndex, fullPayload.candles.length);
-            } else {
-                renderFsOIBars();
-            }
-        });
+        setInterval(updateTimerPositionsOnly, 1000);
+
+        fsSpot.chart.timeScale().subscribeVisibleLogicalRangeChange(scheduleSmoothOverlay);
+        fsCe.chart.timeScale().subscribeVisibleLogicalRangeChange(scheduleSmoothOverlay);
+        fsPe.chart.timeScale().subscribeVisibleLogicalRangeChange(scheduleSmoothOverlay);
 
         function toggleReplayMode() {
             isReplayMode = !isReplayMode;
@@ -2088,6 +2104,7 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
                 stopReplayPlay();
                 btn.classList.remove('active'); btn.innerText = '⏪ Replay OI';
                 ctrls.style.display = 'none'; hint.style.display = 'inline';
+                lastRenderKey = "";
                 loadFullScreenData(true, 'ALL');
             }
         }
@@ -2132,12 +2149,11 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
             const sC = d.candles.slice(0, replayIndex);
             const sE = d.spot_ema9.slice(0, replayIndex);
             const curT = sC[sC.length - 1].time;
-            const curSpotPrice = sC[sC.length - 1].close;
             document.getElementById('replayTimeLbl').innerText = formatIst(curT);
             renderChart(fsSpot, sC, sE, d.day_segments.spot, sLines, 0);
             renderChart(fsCe, (d.ce_candles || []).filter(c => c.time <= curT), (d.ce_ema9 || []).filter(e => e.time <= curT), d.day_segments.ce, cLines, d.levels.ce.target);
             renderChart(fsPe, (d.pe_candles || []).filter(c => c.time <= curT), (d.pe_ema9 || []).filter(e => e.time <= curT), d.day_segments.pe, pLines, d.levels.pe.target);
-            renderFsOIBars(curSpotPrice, replayIndex, d.candles.length);
+            scheduleSmoothOverlay();
         }
 
         async function loadFullScreenData(fit = false, fitTarget = 'ALL') {
@@ -2154,20 +2170,25 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
                 document.getElementById('fs_lbl_ce').innerText = `CALL: ${d.active_ce} CE • ${d.levels.ce.status}`;
                 document.getElementById('fs_lbl_pe').innerText = `PUT: ${d.active_pe} PE • ${d.levels.pe.status}`;
 
-                renderChart(fsSpot, d.candles, d.spot_ema9, d.day_segments.spot, sLines, 0);
-                renderChart(fsCe, d.ce_candles, d.ce_ema9, d.day_segments.ce, cLines, d.levels.ce.target);
-                renderChart(fsPe, d.pe_candles, d.pe_ema9, d.day_segments.pe, pLines, d.levels.pe.target);
+                const lastSpotC = d.candles && d.candles.length ? d.candles[d.candles.length - 1] : null;
+                const newKey = `${tf}_${d.active_ce}_${d.active_pe}_${lastSpotC ? lastSpotC.time : 0}_${lastSpotC ? lastSpotC.close : 0}_${d.candles ? d.candles.length : 0}`;
+                if (fit || newKey !== lastRenderKey) {
+                    lastRenderKey = newKey;
+                    renderChart(fsSpot, d.candles, d.spot_ema9, d.day_segments.spot, sLines, 0);
+                    renderChart(fsCe, d.ce_candles, d.ce_ema9, d.day_segments.ce, cLines, d.levels.ce.target);
+                    renderChart(fsPe, d.pe_candles, d.pe_ema9, d.day_segments.pe, pLines, d.levels.pe.target);
+                }
 
                 if (fit) {
                     if (fitTarget === 'ALL') {
                         const tot = d.candles ? d.candles.length : 0;
-                        if (tot > 85) fsSpot.chart.timeScale().setVisibleLogicalRange({ from: tot - 85, to: tot + 3 });
+                        if (tot > 85) fsSpot.chart.timeScale().setVisibleLogicalRange({ from: tot - 85, to: tot + 6 });
                         else fsSpot.chart.timeScale().fitContent();
                     }
                     if (fitTarget === 'ALL' || fitTarget === 'CE') fsCe.chart.timeScale().fitContent();
                     if (fitTarget === 'ALL' || fitTarget === 'PE') fsPe.chart.timeScale().fitContent();
                 }
-                renderFsOIBars();
+                scheduleSmoothOverlay();
             } catch (e) {}
         }
 
