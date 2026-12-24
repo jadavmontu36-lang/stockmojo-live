@@ -153,7 +153,7 @@ def get_all_active_expiries():
         if dt and dt >= ist_today:
             exp_map[dt.strftime("%d%b%Y").upper()] = dt
     sorted_exps = [k for k, _ in sorted(exp_map.items(), key=lambda x: x[1])]
-    return sorted_exps if sorted_exps else ["22DEC2026", "29DEC2026", "05JAN2027"]
+    return sorted_exps if sorted_exps else ["29DEC2026", "05JAN2027", "12JAN2027"]
 
 def get_tokens_by_expiry_and_strikes(selected_expiry, strikes):
     token_map = {}
@@ -1643,7 +1643,7 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
 </html>
 """
 
-# ==================== 10. PAGE 3: FULL-SCREEN INDEX + CE/PE + DYNAMIC REPLAY OI BARS ====================
+# ==================== 10. PAGE 3: FULL-SCREEN INDEX + CE/PE + DYNAMIC REPLAY OI BARS + OPTION CHAIN TOGGLE ====================
 REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
@@ -1660,6 +1660,7 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
         .spot-badge { font-weight: 900; color: #047857; background: #ecfdf5; border: 1.5px solid #10b981; padding: 3px 10px; border-radius: 5px; font-size: 12.5px; }
         .btn-ctrl { background: #ffffff; color: #0f172a; border: 1px solid #94a3b8; padding: 4px 10px; border-radius: 5px; font-size: 11.5px; font-weight: 700; cursor: pointer; text-decoration: none; }
         .btn-ctrl:hover { background: #e0f2fe; border-color: #0284c7; color: #0369a1; }
+        .btn-ctrl.chain-on { background: #0f172a; color: #ffffff; border-color: #0f172a; }
 
         .replay-bar {
             height: 38px;
@@ -1695,12 +1696,53 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
             text-align: center;
         }
 
-        .full-charts-grid { flex: 1; display: flex; flex-direction: column; gap: 2px; background: #cbd5e1; width: 100%; height: calc(100vh - 84px); }
+        .fs-workspace {
+            flex: 1;
+            display: flex;
+            width: 100%;
+            height: calc(100vh - 84px);
+            overflow: hidden;
+        }
+
+        .full-charts-grid { flex: 1; display: flex; flex-direction: column; gap: 2px; background: #cbd5e1; min-width: 0; }
         .spot-full { flex: 5.5; position: relative; background: #ffffff; min-height: 260px; }
         .opt-row-full { flex: 4.5; display: flex; gap: 2px; background: #cbd5e1; min-height: 210px; }
         .opt-full { flex: 1; position: relative; background: #ffffff; }
         .chart-box { width: 100%; height: 100%; position: absolute; top: 0; left: 0; }
         .chart-lbl { position: absolute; top: 6px; left: 10px; font-size: 11.5px; font-weight: 800; z-index: 10; pointer-events: none; background: rgba(255,255,255,0.92); padding: 3px 8px; border-radius: 4px; border: 1px solid #cbd5e1; }
+
+        #fs_chain_panel {
+            width: 340px;
+            min-width: 340px;
+            background: #ffffff;
+            border-left: 2px solid #cbd5e1;
+            display: none;
+            flex-direction: column;
+            overflow: hidden;
+        }
+        .fs-chain-hdr {
+            padding: 8px 10px;
+            background: #f1f5f9;
+            border-bottom: 1.5px solid #cbd5e1;
+            font-size: 12px;
+            font-weight: 900;
+            color: #0369a1;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .fs-chain-scroll { flex: 1; overflow-y: auto; }
+        .fs-chain-tbl { width: 100%; border-collapse: collapse; font-size: 11.5px; text-align: center; }
+        .fs-chain-tbl th { background: #f8fafc; padding: 6px 2px; color: #475569; position: sticky; top: 0; z-index: 2; border-bottom: 1.5px solid #cbd5e1; font-weight: 800; }
+        .fs-chain-tbl td { padding: 5px 2px; border-bottom: 1px solid #f1f5f9; font-weight: 700; }
+        .ce-cell { cursor: pointer; }
+        .ce-cell:hover { background: #dcfce7 !important; }
+        .pe-cell { cursor: pointer; }
+        .pe-cell:hover { background: #ffe4e6 !important; }
+        .active-ce-cell { outline: 2px solid #047857; background: #bbf7d0 !important; }
+        .active-pe-cell { outline: 2px solid #be123c; background: #fecdd3 !important; }
+        .atm-row { background: #fef3c7 !important; font-weight: 900; border-top: 1.5px solid #f59e0b; border-bottom: 1.5px solid #f59e0b; }
+        .in-range-badge { background: #dcfce7; border: 1px solid #86efac; border-radius: 4px; padding: 1px 4px; }
 
         #fs_spot_oi_overlay {
             position: absolute;
@@ -1749,7 +1791,8 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
             <span id="fsPcrBadge" style="font-size:11.5px; font-weight:800; color:#475569;">PCR: --</span>
         </div>
         <div style="display:flex; gap:6px; align-items:center;">
-            <select id="fsTfSelect" class="btn-ctrl" onchange="loadFullScreenData(true)">
+            <button id="btnToggleChain" class="btn-ctrl" onclick="toggleOptionChain()" title="Option Chain Show / Hide">📋 Option Chain: OFF</button>
+            <select id="fsTfSelect" class="btn-ctrl" onchange="loadFullScreenData(true, 'ALL')">
                 <option value="1m">1m</option>
                 <option value="3m">3m</option>
                 <option value="5m" selected>5m</option>
@@ -1778,23 +1821,46 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
         <span id="replayHint" style="color:#1e40af; font-size:11.5px; font-weight:700;">LIVE FULL-SCREEN MODE (કેન્ડલ-બાય-કેન્ડલ રિપ્લે જોવા "Replay OI" દબાવો)</span>
     </div>
 
-    <div class="full-charts-grid">
-        <div class="spot-full">
-            <div class="chart-lbl" style="color:#0369a1;">NIFTY 50 SPOT • 47/70 LEVELS + LIVE OI BARS (Red=Call | Green=Put)</div>
-            <div id="fs_chart_spot" class="chart-box"></div>
-            <div id="fs_spot_oi_overlay"></div>
-            <div id="fs_timer_spot" class="price-timer-tag">--:--</div>
-        </div>
-        <div class="opt-row-full">
-            <div class="opt-full">
-                <div class="chart-lbl" id="fs_lbl_ce" style="color:#047857;">CALL (CE) CHART</div>
-                <div id="fs_chart_ce" class="chart-box"></div>
-                <div id="fs_timer_ce" class="price-timer-tag">--:--</div>
+    <div class="fs-workspace">
+        <div class="full-charts-grid">
+            <div class="spot-full">
+                <div class="chart-lbl" style="color:#0369a1;">NIFTY 50 SPOT • 47/70 LEVELS + LIVE OI BARS (Red=Call | Green=Put)</div>
+                <div id="fs_chart_spot" class="chart-box"></div>
+                <div id="fs_spot_oi_overlay"></div>
+                <div id="fs_timer_spot" class="price-timer-tag">--:--</div>
             </div>
-            <div class="opt-full">
-                <div class="chart-lbl" id="fs_lbl_pe" style="color:#be123c;">PUT (PE) CHART</div>
-                <div id="fs_chart_pe" class="chart-box"></div>
-                <div id="fs_timer_pe" class="price-timer-tag">--:--</div>
+            <div class="opt-row-full">
+                <div class="opt-full">
+                    <div class="chart-lbl" id="fs_lbl_ce" style="color:#047857;">CALL (CE) CHART</div>
+                    <div id="fs_chart_ce" class="chart-box"></div>
+                    <div id="fs_timer_ce" class="price-timer-tag">--:--</div>
+                </div>
+                <div class="opt-full">
+                    <div class="chart-lbl" id="fs_lbl_pe" style="color:#be123c;">PUT (PE) CHART</div>
+                    <div id="fs_chart_pe" class="chart-box"></div>
+                    <div id="fs_timer_pe" class="price-timer-tag">--:--</div>
+                </div>
+            </div>
+        </div>
+
+        <div id="fs_chain_panel">
+            <div class="fs-chain-hdr">
+                <span>📋 OPTION CHAIN (CE / PE Click)</span>
+                <button class="replay-btn" style="padding:1px 7px;" onclick="toggleOptionChain()" title="Close Option Chain">✖</button>
+            </div>
+            <div class="fs-chain-scroll">
+                <table class="fs-chain-tbl">
+                    <thead>
+                        <tr>
+                            <th style="color:#047857;">CE OI</th>
+                            <th style="color:#047857;">CE LTP</th>
+                            <th>STRIKE</th>
+                            <th style="color:#be123c;">PE LTP</th>
+                            <th style="color:#be123c;">PE OI</th>
+                        </tr>
+                    </thead>
+                    <tbody id="fsChainBody"></tbody>
+                </table>
             </div>
         </div>
     </div>
@@ -1830,7 +1896,34 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
 
         let sLines = [], cLines = [], pLines = [];
         let fullPayload = null;
+        let selectedCE = 0, selectedPE = 0;
+        let isChainOpen = false;
         let isReplayMode = false, isReplayPlaying = false, replayTimer = null, replayIndex = 0;
+
+        function toggleOptionChain() {
+            isChainOpen = !isChainOpen;
+            const panel = document.getElementById('fs_chain_panel');
+            const btn = document.getElementById('btnToggleChain');
+            if (isChainOpen) {
+                panel.style.display = 'flex';
+                btn.classList.add('chain-on');
+                btn.innerText = '📋 Option Chain: ON';
+            } else {
+                panel.style.display = 'none';
+                btn.classList.remove('chain-on');
+                btn.innerText = '📋 Option Chain: OFF';
+            }
+            setTimeout(() => {
+                if (isReplayMode && fullPayload && fullPayload.candles && replayIndex > 0) {
+                    renderFsOIBars(fullPayload.candles[replayIndex - 1].close, replayIndex, fullPayload.candles.length);
+                } else {
+                    renderFsOIBars();
+                }
+            }, 150);
+        }
+
+        function clickFsCE(stk) { selectedCE = stk; loadFullScreenData(true, 'CE'); }
+        function clickFsPE(stk) { selectedPE = stk; loadFullScreenData(true, 'PE'); }
 
         function formatIst(sec) {
             const d = new Date(sec * 1000);
@@ -1875,6 +1968,27 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
                 }
             });
             overlay.innerHTML = html;
+        }
+
+        function renderFsOptionChainTable(d) {
+            if (!d || !d.chain) return;
+            let html = '';
+            d.chain.forEach(r => {
+                let cls = r.is_atm ? 'atm-row' : '';
+                let ceCls = r.in_47_350_ce ? 'in-range-badge' : '';
+                let peCls = r.in_47_350_pe ? 'in-range-badge' : '';
+                let activeCeHighlight = (r.strike === d.active_ce) ? 'active-ce-cell' : '';
+                let activePeHighlight = (r.strike === d.active_pe) ? 'active-pe-cell' : '';
+
+                html += `<tr class="${cls}">
+                    <td class="ce-cell ${activeCeHighlight}" onclick="clickFsCE(${r.strike})" style="color:#64748b;" title="Load ${r.strike} CE">${r.oi_ce_str}</td>
+                    <td class="ce-cell ${activeCeHighlight}" onclick="clickFsCE(${r.strike})" style="color:#047857; font-weight:800;" title="Load ${r.strike} CE"><span class="${ceCls}">₹${r.ltp_ce.toFixed(2)}</span></td>
+                    <td style="background:#f1f5f9; color:#0f172a; font-weight:900;">${r.strike}</td>
+                    <td class="pe-cell ${activePeHighlight}" onclick="clickFsPE(${r.strike})" style="color:#be123c; font-weight:800;" title="Load ${r.strike} PE"><span class="${peCls}">₹${r.ltp_pe.toFixed(2)}</span></td>
+                    <td class="pe-cell ${activePeHighlight}" onclick="clickFsPE(${r.strike})" style="color:#64748b;" title="Load ${r.strike} PE">${r.oi_pe_str}</td>
+                </tr>`;
+            });
+            document.getElementById('fsChainBody').innerHTML = html;
         }
 
         function renderChart(obj, candles, ema9, segments, linesArr, targetPrice = 0) {
@@ -1974,7 +2088,7 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
                 stopReplayPlay();
                 btn.classList.remove('active'); btn.innerText = '⏪ Replay OI';
                 ctrls.style.display = 'none'; hint.style.display = 'inline';
-                loadFullScreenData(true);
+                loadFullScreenData(true, 'ALL');
             }
         }
 
@@ -2026,12 +2140,13 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
             renderFsOIBars(curSpotPrice, replayIndex, d.candles.length);
         }
 
-        async function loadFullScreenData(fit = false) {
+        async function loadFullScreenData(fit = false, fitTarget = 'ALL') {
             try {
                 const tf = document.getElementById('fsTfSelect').value;
-                const res = await fetch(`/api/market_data?tf=${tf}`);
+                const res = await fetch(`/api/market_data?tf=${tf}&selected_ce_strike=${selectedCE}&selected_pe_strike=${selectedPE}`);
                 const d = await res.json();
                 fullPayload = d;
+                renderFsOptionChainTable(d);
                 if (isReplayMode) return;
 
                 document.getElementById('fsSpotBadge').innerText = `NIFTY 50: ₹${d.spot.toFixed(2)}`;
@@ -2044,18 +2159,20 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
                 renderChart(fsPe, d.pe_candles, d.pe_ema9, d.day_segments.pe, pLines, d.levels.pe.target);
 
                 if (fit) {
-                    const tot = d.candles ? d.candles.length : 0;
-                    if (tot > 85) fsSpot.chart.timeScale().setVisibleLogicalRange({ from: tot - 85, to: tot + 3 });
-                    else fsSpot.chart.timeScale().fitContent();
-                    fsCe.chart.timeScale().fitContent();
-                    fsPe.chart.timeScale().fitContent();
+                    if (fitTarget === 'ALL') {
+                        const tot = d.candles ? d.candles.length : 0;
+                        if (tot > 85) fsSpot.chart.timeScale().setVisibleLogicalRange({ from: tot - 85, to: tot + 3 });
+                        else fsSpot.chart.timeScale().fitContent();
+                    }
+                    if (fitTarget === 'ALL' || fitTarget === 'CE') fsCe.chart.timeScale().fitContent();
+                    if (fitTarget === 'ALL' || fitTarget === 'PE') fsPe.chart.timeScale().fitContent();
                 }
                 renderFsOIBars();
             } catch (e) {}
         }
 
-        loadFullScreenData(true);
-        setInterval(() => loadFullScreenData(false), 3000);
+        loadFullScreenData(true, 'ALL');
+        setInterval(() => loadFullScreenData(false, 'ALL'), 3000);
     </script>
 </body>
 </html>
