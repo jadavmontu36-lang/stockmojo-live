@@ -90,7 +90,7 @@ CACHE_STORE = {
     "market_time": 0,
     "last_spot": 25855.45,
     "live_opt_cache": {},
-    "oi_baseline": {},       # Stores day's initial OI per token to compute OI Change
+    "oi_baseline": {},
     "oi_baseline_date": "",
     "spot_30d_candles": [],
     "spot_30d_time": 0,
@@ -502,7 +502,6 @@ def compute_oi_confirmation(spot, chain):
 
     pcr = round(total_pe_oi / total_ce_oi, 2) if total_ce_oi > 0 else 1.0
 
-    # Find highest Call OI (Resistance) and highest Put OI (Support)
     max_ce_row = max(chain, key=lambda x: x["oi_ce"]) if chain else {"strike": s_base + 100, "oi_ce": 0}
     max_pe_row = max(chain, key=lambda x: x["oi_pe"]) if chain else {"strike": s_base, "oi_pe": 0}
 
@@ -943,11 +942,10 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
         
         .chart-lbl { position: absolute; top: 6px; left: 10px; font-size: 11.5px; font-weight: 800; z-index: 10; pointer-events: none; background: rgba(255,255,255,0.92); padding: 3px 8px; border-radius: 4px; border: 1px solid #cbd5e1; }
 
-        /* Right-Side Horizontal OI Profile Bars Overlay (exact match to screenshot) */
         #spot_oi_overlay {
             position: absolute;
             top: 0;
-            right: 68px; /* Keep clear of right price scale */
+            right: 68px;
             bottom: 24px;
             width: 190px;
             pointer-events: none;
@@ -1022,8 +1020,9 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
             </label>
         </div>
         <div style="display:flex; gap:6px; align-items:center;">
-            <a href="/oi" class="btn-ctrl" style="background:#dcfce7; border-color:#16a34a; color:#15803d; font-weight:900;">📊 OI Radar & Confirmation</a>
-            <a href="/backtest" class="btn-ctrl" style="background:#fef3c7; border-color:#f59e0b; color:#92400e; font-weight:900;">📅 30-Day Backtest</a>
+            <a href="/replay" class="btn-ctrl" style="background:#e0f2fe; border-color:#0284c7; color:#0369a1; font-weight:900;">🎬 Full-Screen Replay</a>
+            <a href="/oi" class="btn-ctrl" style="background:#dcfce7; border-color:#16a34a; color:#15803d; font-weight:900;">📊 OI Radar</a>
+            <a href="/backtest" class="btn-ctrl" style="background:#fef3c7; border-color:#f59e0b; color:#92400e; font-weight:900;">📅 Backtest</a>
             <select id="tfSelect" class="btn-ctrl" onchange="fetchTerminal(true)">
                 <option value="1m">1m</option>
                 <option value="3m">3m</option>
@@ -1182,7 +1181,6 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
         let expiryInitialized = false;
         let latestChainData = [];
 
-        // Draw horizontal OI Bars directly aligned to strikes on Spot Chart
         function renderSpotOIBarsOverlay() {
             const overlay = document.getElementById('spot_oi_overlay');
             if (!overlay || !latestChainData || latestChainData.length === 0) return;
@@ -1499,7 +1497,6 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
         td { padding: 7px 4px; border-bottom: 1px solid #e2e8f0; text-align: center; font-weight: 700; }
         .atm-row { background: #fef3c7 !important; font-weight: 900; border-top: 1.5px solid #f59e0b; border-bottom: 1.5px solid #f59e0b; }
 
-        /* Standing Vertical OI Bar Chart */
         .bar-chart-wrap { display: flex; align-items: flex-end; justify-content: space-around; height: 260px; padding: 10px 6px 26px 6px; border-bottom: 2px solid #94a3b8; gap: 6px; }
         .bar-group { display: flex; flex-direction: column; align-items: center; flex: 1; height: 100%; justify-content: flex-end; position: relative; }
         .bars-pair { display: flex; align-items: flex-end; gap: 2px; height: 100%; width: 100%; justify-content: center; }
@@ -1507,7 +1504,6 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
         .v-bar-pe { width: 42%; background: #10b981; border-radius: 3px 3px 0 0; min-height: 2px; transition: height 0.3s; }
         .bar-strike { position: absolute; bottom: -22px; font-size: 10.5px; font-weight: 800; color: #334155; }
 
-        /* Bottom Advisory / Sallah Box */
         .advice-box {
             background: #eff6ff;
             border: 2px solid #3b82f6;
@@ -1526,6 +1522,7 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
             <p style="font-size:12px; color:#64748b; margin-top:2px;" id="subInfo">Loading live Angel One Option Interest data...</p>
         </div>
         <div style="display:flex; gap:8px;">
+            <a href="/replay" class="btn-back" style="background:#0369a1;">🎬 Full-Screen Replay</a>
             <a href="/backtest" class="btn-back" style="background:#f59e0b;">📅 Backtest</a>
             <a href="/" class="btn-back">⬅️ Back to 3-Charts Terminal</a>
         </div>
@@ -1571,7 +1568,6 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
         </div>
     </div>
 
-    <!-- Bottom Gujarati Advisory Box (Sallah Box) -->
     <div class="advice-box" id="adviceBox">
         <div class="advice-hdr">
             <span>💡 47-70 OI કન્ફર્મેશન અને સલાહ બોક્સ (Live Market View)</span>
@@ -1597,7 +1593,6 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
                 document.getElementById('oi4770').innerText = `${s.lvl_47} / ${s.lvl_70}`;
                 document.getElementById('srInfo').innerText = `🟢 મોટો સપોર્ટ (Max Put OI): ${s.max_pe_strike}  |  🔴 મોટો રઝિસ્ટન્સ (Max Call OI): ${s.max_ce_strike}`;
 
-                // Table
                 let tblHtml = '';
                 chain.forEach(r => {
                     const cls = r.is_atm ? 'atm-row' : '';
@@ -1613,7 +1608,6 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
                 });
                 document.getElementById('oiTableBody').innerHTML = tblHtml;
 
-                // Standing Vertical OI Bars (ATM +/- 4 strikes)
                 const focus = chain.filter(r => Math.abs(r.strike - d.atm_strike) <= 200);
                 let maxOi = 1;
                 focus.forEach(r => {
@@ -1635,7 +1629,6 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
                 });
                 document.getElementById('oiBarChart').innerHTML = barsHtml;
 
-                // Signal & Gujarati Advisory Box
                 const pill = document.getElementById('signalPill');
                 pill.innerText = s.signal;
                 pill.style.background = s.bias_color;
@@ -1650,7 +1643,396 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
 </html>
 """
 
-# ==================== 10. PAGE 3: ZONE + RETEST/CLOSE 30-DAY BACKTEST PAGE ====================
+# ==================== 10. PAGE 3: FULL-SCREEN INDEX + CE/PE + OI BARS + VIDEO-STYLE REPLAY ====================
+REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
+<html lang="gu">
+<head>
+    <title>Hari 47-70 Full-Screen OI Replay Terminal</title>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+        body { background: #ffffff; color: #0f172a; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+
+        .top-navbar { height: 46px; background: #f8fafc; border-bottom: 1.5px solid #cbd5e1; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; }
+        .brand { font-size: 13.5px; font-weight: 900; color: #0284c7; display: flex; align-items: center; gap: 10px; }
+        .spot-badge { font-weight: 900; color: #047857; background: #ecfdf5; border: 1.5px solid #10b981; padding: 3px 10px; border-radius: 5px; font-size: 12.5px; }
+        .btn-ctrl { background: #ffffff; color: #0f172a; border: 1px solid #94a3b8; padding: 4px 10px; border-radius: 5px; font-size: 11.5px; font-weight: 700; cursor: pointer; text-decoration: none; }
+        .btn-ctrl:hover { background: #e0f2fe; border-color: #0284c7; color: #0369a1; }
+
+        /* Video-style Chart Replay Toolbar */
+        .replay-bar {
+            height: 38px;
+            background: #eff6ff;
+            border-bottom: 1.5px solid #93c5fd;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 0 12px;
+            font-size: 12px;
+        }
+        .replay-btn {
+            background: #ffffff;
+            border: 1px solid #64748b;
+            color: #0f172a;
+            padding: 3px 10px;
+            border-radius: 4px;
+            font-weight: 800;
+            cursor: pointer;
+            font-size: 11.5px;
+        }
+        .replay-btn:hover { background: #dbeafe; border-color: #0284c7; }
+        .replay-btn.active { background: #0284c7; color: #ffffff; border-color: #0369a1; }
+        #replaySlider { flex: 1; accent-color: #0284c7; cursor: pointer; }
+        #replayTimeLbl {
+            font-weight: 900;
+            color: #0369a1;
+            background: #dbeafe;
+            padding: 3px 10px;
+            border-radius: 4px;
+            font-variant-numeric: tabular-nums;
+            min-width: 115px;
+            text-align: center;
+        }
+
+        /* Full-Screen 3-Chart Layout (No right table) */
+        .full-charts-grid { flex: 1; display: flex; flex-direction: column; gap: 2px; background: #cbd5e1; width: 100%; height: calc(100vh - 84px); }
+        .spot-full { flex: 5.5; position: relative; background: #ffffff; min-height: 260px; }
+        .opt-row-full { flex: 4.5; display: flex; gap: 2px; background: #cbd5e1; min-height: 210px; }
+        .opt-full { flex: 1; position: relative; background: #ffffff; }
+        .chart-box { width: 100%; height: 100%; position: absolute; top: 0; left: 0; }
+        .chart-lbl { position: absolute; top: 6px; left: 10px; font-size: 11.5px; font-weight: 800; z-index: 10; pointer-events: none; background: rgba(255,255,255,0.92); padding: 3px 8px; border-radius: 4px; border: 1px solid #cbd5e1; }
+
+        #fs_spot_oi_overlay {
+            position: absolute;
+            top: 0;
+            right: 68px;
+            bottom: 24px;
+            width: 240px;
+            pointer-events: none;
+            z-index: 6;
+            overflow: hidden;
+        }
+        .oi-bar-pair {
+            position: absolute;
+            right: 0;
+            width: 100%;
+            display: flex;
+            flex-direction: column;
+            align-items: flex-end;
+            transform: translateY(-50%);
+            gap: 1.5px;
+        }
+        .oi-bar-ce { height: 8px; background: rgba(239, 68, 68, 0.78); border-radius: 2px 0 0 2px; }
+        .oi-bar-pe { height: 8px; background: rgba(16, 185, 129, 0.78); border-radius: 2px 0 0 2px; }
+
+        .price-timer-tag {
+            position: absolute;
+            right: 4px;
+            z-index: 15;
+            background: #0f172a;
+            color: #38bdf8;
+            font-size: 10.5px;
+            font-weight: 900;
+            padding: 1px 5px;
+            border-radius: 3px;
+            pointer-events: none;
+            font-variant-numeric: tabular-nums;
+            border: 1px solid #38bdf8;
+        }
+    </style>
+</head>
+<body>
+    <div class="top-navbar">
+        <div class="brand">
+            <span>🎬 FULL-SCREEN INDEX + CE/PE + LIVE OI BARS</span>
+            <span class="spot-badge" id="fsSpotBadge">NIFTY 50: --</span>
+            <span id="fsPcrBadge" style="font-size:11.5px; font-weight:800; color:#475569;">PCR: --</span>
+        </div>
+        <div style="display:flex; gap:6px; align-items:center;">
+            <select id="fsTfSelect" class="btn-ctrl" onchange="loadFullScreenData(true)">
+                <option value="1m">1m</option>
+                <option value="3m">3m</option>
+                <option value="5m" selected>5m</option>
+                <option value="15m">15m</option>
+            </select>
+            <a href="/" class="btn-ctrl">⬅️ Terminal</a>
+            <a href="/oi" class="btn-ctrl" style="background:#dcfce7; border-color:#16a34a; color:#15803d;">📊 OI Radar</a>
+            <a href="/backtest" class="btn-ctrl" style="background:#fef3c7; border-color:#f59e0b; color:#92400e;">📅 Backtest</a>
+        </div>
+    </div>
+
+    <div class="replay-bar">
+        <button id="btnReplayToggle" class="replay-btn" onclick="toggleReplayMode()">⏪ Replay OI</button>
+        <div id="replayControls" style="display:none; flex:1; align-items:center; gap:8px;">
+            <button class="replay-btn" onclick="stepReplay(-1)" title="Previous Candle">⏮</button>
+            <button id="btnReplayPlay" class="replay-btn" onclick="toggleReplayPlay()" title="Play / Pause">▶ Play</button>
+            <button class="replay-btn" onclick="stepReplay(1)" title="Next Candle">⏭</button>
+            <input type="range" id="replaySlider" min="1" max="100" value="100" oninput="onReplayScrub(this.value)">
+            <select id="replaySpeed" class="replay-btn">
+                <option value="1000">1x</option>
+                <option value="500" selected>2x</option>
+                <option value="250">4x</option>
+            </select>
+            <span id="replayTimeLbl">--:--</span>
+        </div>
+        <span id="replayHint" style="color:#1e40af; font-size:11.5px; font-weight:700;">LIVE FULL-SCREEN MODE (કેન્ડલ-બાય-કેન્ડલ રિપ્લે જોવા "Replay OI" દબાવો)</span>
+    </div>
+
+    <div class="full-charts-grid">
+        <div class="spot-full">
+            <div class="chart-lbl" style="color:#0369a1;">NIFTY 50 SPOT • 47/70 LEVELS + LIVE OI BARS (Red=Call | Green=Put)</div>
+            <div id="fs_chart_spot" class="chart-box"></div>
+            <div id="fs_spot_oi_overlay"></div>
+            <div id="fs_timer_spot" class="price-timer-tag">--:--</div>
+        </div>
+        <div class="opt-row-full">
+            <div class="opt-full">
+                <div class="chart-lbl" id="fs_lbl_ce" style="color:#047857;">CALL (CE) CHART</div>
+                <div id="fs_chart_ce" class="chart-box"></div>
+                <div id="fs_timer_ce" class="price-timer-tag">--:--</div>
+            </div>
+            <div class="opt-full">
+                <div class="chart-lbl" id="fs_lbl_pe" style="color:#be123c;">PUT (PE) CHART</div>
+                <div id="fs_chart_pe" class="chart-box"></div>
+                <div id="fs_timer_pe" class="price-timer-tag">--:--</div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const tvOpts = {
+            autoSize: true,
+            layout: { background: { color: '#ffffff' }, textColor: '#0f172a', fontSize: 11 },
+            grid: { vertLines: { color: '#f1f5f9' }, horzLines: { color: '#f1f5f9' } },
+            rightPriceScale: { borderColor: '#94a3b8', visible: true, autoScale: true },
+            timeScale: { borderColor: '#94a3b8', timeVisible: true }
+        };
+        const cOpts = { upColor: '#16a34a', downColor: '#dc2626', borderUpColor: '#16a34a', borderDownColor: '#dc2626', wickUpColor: '#16a34a', wickDownColor: '#dc2626' };
+
+        function createFsChart(containerId) {
+            const chart = LightweightCharts.createChart(document.getElementById(containerId), tvOpts);
+            const greenFill = chart.addAreaSeries({ topColor: 'rgba(22,163,74,0.30)', bottomColor: 'rgba(22,163,74,0.30)', lineColor: 'rgba(0,0,0,0)', lineWidth: 0, priceLineVisible: false, lastValueVisible: false });
+            const redFill = chart.addAreaSeries({ topColor: 'rgba(220,38,38,0.30)', bottomColor: 'rgba(220,38,38,0.30)', lineColor: 'rgba(0,0,0,0)', lineWidth: 0, priceLineVisible: false, lastValueVisible: false });
+            const whiteMask = chart.addAreaSeries({ topColor: '#ffffff', bottomColor: '#ffffff', lineColor: 'rgba(0,0,0,0)', lineWidth: 0, priceLineVisible: false, lastValueVisible: false });
+            const candleSeries = chart.addCandlestickSeries(cOpts);
+
+            const dailySegmentLines = [];
+            dailySegmentLines.push(chart.addLineSeries({ color: '#eab308', lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false }));
+            for (let k = 0; k < 18; k++) {
+                dailySegmentLines.push(chart.addLineSeries({ color: (k % 2 === 1) ? '#15803d' : '#ea580c', lineWidth: 1.5, lineStyle: LightweightCharts.LineStyle.Solid, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false }));
+            }
+            return { chart, candleSeries, greenFill, redFill, whiteMask, dailySegmentLines, lastPrice: null };
+        }
+
+        const fsSpot = createFsChart('fs_chart_spot');
+        const fsCe = createFsChart('fs_chart_ce');
+        const fsPe = createFsChart('fs_chart_pe');
+
+        let sLines = [], cLines = [], pLines = [];
+        let fullPayload = null;
+        let isReplayMode = false, isReplayPlaying = false, replayTimer = null, replayIndex = 0;
+
+        function formatIst(sec) {
+            const d = new Date(sec * 1000);
+            return `${String(d.getUTCDate()).padStart(2,'0')}/${String(d.getUTCMonth()+1).padStart(2,'0')} ${String(d.getUTCHours()).padStart(2,'0')}:${String(d.getUTCMinutes()).padStart(2,'0')}`;
+        }
+
+        function renderFsOIBars() {
+            const overlay = document.getElementById('fs_spot_oi_overlay');
+            if (!overlay || !fullPayload || !fullPayload.chain) return;
+            const chain = fullPayload.chain;
+            let maxOi = 1;
+            chain.forEach(r => { if (r.oi_ce > maxOi) maxOi = r.oi_ce; if (r.oi_pe > maxOi) maxOi = r.oi_pe; });
+            const maxH = document.getElementById('fs_chart_spot').clientHeight || 300;
+            let html = '';
+            chain.forEach(r => {
+                const y = fsSpot.candleSeries.priceToCoordinate(r.strike);
+                if (y !== null && y >= 10 && y <= maxH - 25) {
+                    html += `<div class="oi-bar-pair" style="top:${y}px;">
+                        <div class="oi-bar-ce" style="width:${Math.round((r.oi_ce/maxOi)*100)}%;"></div>
+                        <div class="oi-bar-pe" style="width:${Math.round((r.oi_pe/maxOi)*100)}%;"></div>
+                    </div>`;
+                }
+            });
+            overlay.innerHTML = html;
+        }
+
+        function renderChart(obj, candles, ema9, segments, linesArr, targetPrice = 0) {
+            if (!candles || candles.length === 0) return;
+            const cData = candles.map(c => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close }));
+            const eData = ema9.map(e => ({ time: e.time, value: e.value }));
+            obj.lastPrice = cData[cData.length - 1].close;
+
+            const gTop = [], rTop = [], wMask = [];
+            for (let i = 0; i < cData.length; i++) {
+                const e1 = cData[i].close, e9 = eData[i] ? eData[i].value : e1;
+                const up = Math.max(e1, e9), lo = Math.min(e1, e9);
+                gTop.push({ time: cData[i].time, value: e1 >= e9 ? up : lo });
+                rTop.push({ time: cData[i].time, value: e1 < e9 ? up : lo });
+                wMask.push({ time: cData[i].time, value: lo });
+            }
+            obj.greenFill.setData(gTop);
+            obj.redFill.setData(rTop);
+            obj.whiteMask.setData(wMask);
+            obj.candleSeries.setData(cData);
+
+            if (segments && segments.length > 0) {
+                const slotData = Array.from({ length: 19 }, () => []);
+                segments.forEach(seg => {
+                    slotData[0].push({ time: seg.start_time, value: seg.open_price });
+                    if (seg.end_time > seg.start_time) slotData[0].push({ time: seg.end_time, value: seg.open_price });
+                    slotData[0].push({ time: seg.end_time + 60 });
+                    for (let idx = 0; idx < 18; idx++) {
+                        if (seg.levels[idx]) {
+                            const p = seg.levels[idx].price;
+                            slotData[idx+1].push({ time: seg.start_time, value: p });
+                            if (seg.end_time > seg.start_time) slotData[idx+1].push({ time: seg.end_time, value: p });
+                            slotData[idx+1].push({ time: seg.end_time + 60 });
+                        }
+                    }
+                });
+                for (let s = 0; s < 19; s++) obj.dailySegmentLines[s].setData(slotData[s]);
+
+                linesArr.forEach(l => obj.candleSeries.removePriceLine(l));
+                linesArr.length = 0;
+                const latestSeg = segments[segments.length - 1];
+                linesArr.push(obj.candleSeries.createPriceLine({ price: latestSeg.open_price, color: 'rgba(0,0,0,0)', lineWidth: 1, axisLabelVisible: true, title: 'OPEN' }));
+                if (targetPrice > 0) linesArr.push(obj.candleSeries.createPriceLine({ price: targetPrice, color: '#0369a1', lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Solid, axisLabelVisible: true, title: 'TGT' }));
+                latestSeg.levels.forEach(lvl => linesArr.push(obj.candleSeries.createPriceLine({ price: lvl.price, color: 'rgba(0,0,0,0)', lineWidth: 1, axisLabelVisible: true, title: lvl.type })));
+            }
+        }
+
+        function updateTimers() {
+            const period = { "1m": 60, "3m": 180, "5m": 300, "15m": 900 }[document.getElementById('fsTfSelect').value] || 300;
+            const rem = period - (Math.floor(Date.now() / 1000) % period);
+            const txt = `${String(Math.floor(rem/60)).padStart(2,'0')}:${String(rem%60).padStart(2,'0')}`;
+            [
+                { obj: fsSpot, el: document.getElementById('fs_timer_spot'), box: document.getElementById('fs_chart_spot') },
+                { obj: fsCe,   el: document.getElementById('fs_timer_ce'),   box: document.getElementById('fs_chart_ce') },
+                { obj: fsPe,   el: document.getElementById('fs_timer_pe'),   box: document.getElementById('fs_chart_pe') }
+            ].forEach(i => {
+                if (i.obj.lastPrice !== null) {
+                    const y = i.obj.candleSeries.priceToCoordinate(i.obj.lastPrice);
+                    const h = i.box.clientHeight || 220;
+                    if (y !== null && y >= 0 && y <= h) {
+                        i.el.innerText = txt;
+                        i.el.style.top = Math.min(h - 22, Math.max(24, y + 11)) + 'px';
+                        i.el.style.display = 'block';
+                    }
+                }
+            });
+            renderFsOIBars();
+        }
+        setInterval(updateTimers, 1000);
+        fsSpot.chart.timeScale().subscribeVisibleLogicalRangeChange(() => renderFsOIBars());
+
+        function toggleReplayMode() {
+            isReplayMode = !isReplayMode;
+            const btn = document.getElementById('btnReplayToggle');
+            const ctrls = document.getElementById('replayControls');
+            const hint = document.getElementById('replayHint');
+            if (isReplayMode) {
+                if (!fullPayload || !fullPayload.candles || !fullPayload.candles.length) { isReplayMode = false; return; }
+                btn.classList.add('active'); btn.innerText = '✖ Exit Replay';
+                ctrls.style.display = 'flex'; hint.style.display = 'none';
+                const total = fullPayload.candles.length;
+                const slider = document.getElementById('replaySlider');
+                slider.min = Math.max(1, total - 80); slider.max = total;
+                replayIndex = parseInt(slider.min, 10); slider.value = replayIndex;
+                applyReplayFrame();
+            } else {
+                stopReplayPlay();
+                btn.classList.remove('active'); btn.innerText = '⏪ Replay OI';
+                ctrls.style.display = 'none'; hint.style.display = 'inline';
+                loadFullScreenData(true);
+            }
+        }
+
+        function stopReplayPlay() {
+            isReplayPlaying = false;
+            if (replayTimer) { clearInterval(replayTimer); replayTimer = null; }
+            document.getElementById('btnReplayPlay').innerText = '▶ Play';
+        }
+
+        function toggleReplayPlay() {
+            if (!isReplayMode) return;
+            if (isReplayPlaying) { stopReplayPlay(); return; }
+            isReplayPlaying = true;
+            document.getElementById('btnReplayPlay').innerText = '⏸ Pause';
+            const speed = parseInt(document.getElementById('replaySpeed').value, 10) || 500;
+            replayTimer = setInterval(() => {
+                if (replayIndex < fullPayload.candles.length) {
+                    replayIndex++;
+                    document.getElementById('replaySlider').value = replayIndex;
+                    applyReplayFrame();
+                } else { stopReplayPlay(); }
+            }, speed);
+        }
+
+        function stepReplay(delta) {
+            if (!isReplayMode || !fullPayload) return;
+            stopReplayPlay();
+            replayIndex = Math.max(1, Math.min(fullPayload.candles.length, replayIndex + delta));
+            document.getElementById('replaySlider').value = replayIndex;
+            applyReplayFrame();
+        }
+
+        function onReplayScrub(val) {
+            if (!isReplayMode) return;
+            replayIndex = parseInt(val, 10);
+            applyReplayFrame();
+        }
+
+        function applyReplayFrame() {
+            const d = fullPayload;
+            const sC = d.candles.slice(0, replayIndex);
+            const sE = d.spot_ema9.slice(0, replayIndex);
+            const curT = sC[sC.length - 1].time;
+            document.getElementById('replayTimeLbl').innerText = formatIst(curT);
+            renderChart(fsSpot, sC, sE, d.day_segments.spot, sLines, 0);
+            renderChart(fsCe, (d.ce_candles || []).filter(c => c.time <= curT), (d.ce_ema9 || []).filter(e => e.time <= curT), d.day_segments.ce, cLines, d.levels.ce.target);
+            renderChart(fsPe, (d.pe_candles || []).filter(c => c.time <= curT), (d.pe_ema9 || []).filter(e => e.time <= curT), d.day_segments.pe, pLines, d.levels.pe.target);
+            renderFsOIBars();
+        }
+
+        async function loadFullScreenData(fit = false) {
+            try {
+                const tf = document.getElementById('fsTfSelect').value;
+                const res = await fetch(`/api/market_data?tf=${tf}`);
+                const d = await res.json();
+                fullPayload = d;
+                if (isReplayMode) return;
+
+                document.getElementById('fsSpotBadge').innerText = `NIFTY 50: ₹${d.spot.toFixed(2)}`;
+                document.getElementById('fsPcrBadge').innerText = `PCR: ${d.oi_summary.pcr} | ${d.oi_summary.signal}`;
+                document.getElementById('fs_lbl_ce').innerText = `CALL: ${d.active_ce} CE • ${d.levels.ce.status}`;
+                document.getElementById('fs_lbl_pe').innerText = `PUT: ${d.active_pe} PE • ${d.levels.pe.status}`;
+
+                renderChart(fsSpot, d.candles, d.spot_ema9, d.day_segments.spot, sLines, 0);
+                renderChart(fsCe, d.ce_candles, d.ce_ema9, d.day_segments.ce, cLines, d.levels.ce.target);
+                renderChart(fsPe, d.pe_candles, d.pe_ema9, d.day_segments.pe, pLines, d.levels.pe.target);
+
+                if (fit) {
+                    const tot = d.candles ? d.candles.length : 0;
+                    if (tot > 85) fsSpot.chart.timeScale().setVisibleLogicalRange({ from: tot - 85, to: tot + 3 });
+                    else fsSpot.chart.timeScale().fitContent();
+                    fsCe.chart.timeScale().fitContent();
+                    fsPe.chart.timeScale().fitContent();
+                }
+                renderFsOIBars();
+            } catch (e) {}
+        }
+
+        loadFullScreenData(true);
+        setInterval(() => loadFullScreenData(false), 3000);
+    </script>
+</body>
+</html>
+"""
+
+# ==================== 11. PAGE 4: ZONE + RETEST/CLOSE 30-DAY BACKTEST PAGE ====================
 BACKTEST_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
@@ -1680,7 +2062,11 @@ BACKTEST_HTML = r"""<!DOCTYPE html>
             <h2 style="color:#0369a1; font-size:18px;">📅 HARI 47-70 STRATEGY — 30-DAY ZONE + RETEST/CLOSE BACKTEST (09:15 TO 15:25 IST)</h2>
             <p style="font-size:12.5px; color:#475569; margin-top:2px;">Green Zone Uptrend: Entry 70, SL 47, Target +77 (e.g. 25270 → 25347) | Red Zone Downtrend: Entry 47, SL 70, Target -77 (e.g. 25247 → 25170)</p>
         </div>
-        <a href="/" class="btn-back">⬅️ Back to 3-Charts Terminal</a>
+        <div style="display:flex; gap:8px;">
+            <a href="/replay" class="btn-back" style="background:#0369a1;">🎬 Full-Screen Replay</a>
+            <a href="/oi" class="btn-back" style="background:#16a34a;">📊 OI Radar</a>
+            <a href="/" class="btn-back">⬅️ Back to 3-Charts Terminal</a>
+        </div>
     </div>
 
     <div class="stats-grid" id="summaryGrid">
@@ -1773,6 +2159,10 @@ def page_3charts():
 @app.get("/oi", response_class=HTMLResponse)
 def page_oi_radar():
     return HTMLResponse(content=OI_PAGE_HTML, headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
+
+@app.get("/replay", response_class=HTMLResponse)
+def page_replay():
+    return HTMLResponse(content=REPLAY_PAGE_HTML, headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
 
 @app.get("/backtest", response_class=HTMLResponse)
 def page_backtest():
