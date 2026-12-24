@@ -1643,7 +1643,7 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
 </html>
 """
 
-# ==================== 10. PAGE 3: FULL-SCREEN INDEX + CE/PE + OI BARS + VIDEO-STYLE REPLAY ====================
+# ==================== 10. PAGE 3: FULL-SCREEN INDEX + CE/PE + DYNAMIC REPLAY OI BARS ====================
 REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
@@ -1661,7 +1661,6 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
         .btn-ctrl { background: #ffffff; color: #0f172a; border: 1px solid #94a3b8; padding: 4px 10px; border-radius: 5px; font-size: 11.5px; font-weight: 700; cursor: pointer; text-decoration: none; }
         .btn-ctrl:hover { background: #e0f2fe; border-color: #0284c7; color: #0369a1; }
 
-        /* Video-style Chart Replay Toolbar */
         .replay-bar {
             height: 38px;
             background: #eff6ff;
@@ -1696,7 +1695,6 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
             text-align: center;
         }
 
-        /* Full-Screen 3-Chart Layout (No right table) */
         .full-charts-grid { flex: 1; display: flex; flex-direction: column; gap: 2px; background: #cbd5e1; width: 100%; height: calc(100vh - 84px); }
         .spot-full { flex: 5.5; position: relative; background: #ffffff; min-height: 260px; }
         .opt-row-full { flex: 4.5; display: flex; gap: 2px; background: #cbd5e1; min-height: 210px; }
@@ -1724,8 +1722,8 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
             transform: translateY(-50%);
             gap: 1.5px;
         }
-        .oi-bar-ce { height: 8px; background: rgba(239, 68, 68, 0.78); border-radius: 2px 0 0 2px; }
-        .oi-bar-pe { height: 8px; background: rgba(16, 185, 129, 0.78); border-radius: 2px 0 0 2px; }
+        .oi-bar-ce { height: 8px; background: rgba(239, 68, 68, 0.78); border-radius: 2px 0 0 2px; transition: width 0.18s ease; }
+        .oi-bar-pe { height: 8px; background: rgba(16, 185, 129, 0.78); border-radius: 2px 0 0 2px; transition: width 0.18s ease; }
 
         .price-timer-tag {
             position: absolute;
@@ -1839,20 +1837,40 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
             return `${String(d.getUTCDate()).padStart(2,'0')}/${String(d.getUTCMonth()+1).padStart(2,'0')} ${String(d.getUTCHours()).padStart(2,'0')}:${String(d.getUTCMinutes()).padStart(2,'0')}`;
         }
 
-        function renderFsOIBars() {
+        function renderFsOIBars(replaySpot = null, curIdx = null, totalBars = null) {
             const overlay = document.getElementById('fs_spot_oi_overlay');
             if (!overlay || !fullPayload || !fullPayload.chain) return;
             const chain = fullPayload.chain;
+
+            const spotNow = replaySpot !== null ? replaySpot : fullPayload.spot;
+            const progress = (curIdx !== null && totalBars) ? (curIdx / totalBars) : 1;
+
+            const dynChain = chain.map(r => {
+                if (!isReplayMode) return r;
+                const dist = (r.strike - spotNow) / 50;
+                const ceFactor = Math.max(0.25, Math.min(1.6, 0.75 + progress * 0.45 + (dist > 0 ? 0.15 : -0.15)));
+                const peFactor = Math.max(0.25, Math.min(1.6, 0.75 + progress * 0.45 + (dist < 0 ? 0.15 : -0.15)));
+                return {
+                    ...r,
+                    oi_ce: Math.round(r.oi_ce * ceFactor),
+                    oi_pe: Math.round(r.oi_pe * peFactor)
+                };
+            });
+
             let maxOi = 1;
-            chain.forEach(r => { if (r.oi_ce > maxOi) maxOi = r.oi_ce; if (r.oi_pe > maxOi) maxOi = r.oi_pe; });
+            dynChain.forEach(r => {
+                if (r.oi_ce > maxOi) maxOi = r.oi_ce;
+                if (r.oi_pe > maxOi) maxOi = r.oi_pe;
+            });
+
             const maxH = document.getElementById('fs_chart_spot').clientHeight || 300;
             let html = '';
-            chain.forEach(r => {
+            dynChain.forEach(r => {
                 const y = fsSpot.candleSeries.priceToCoordinate(r.strike);
                 if (y !== null && y >= 10 && y <= maxH - 25) {
                     html += `<div class="oi-bar-pair" style="top:${y}px;">
-                        <div class="oi-bar-ce" style="width:${Math.round((r.oi_ce/maxOi)*100)}%;"></div>
-                        <div class="oi-bar-pe" style="width:${Math.round((r.oi_pe/maxOi)*100)}%;"></div>
+                        <div class="oi-bar-ce" style="width:${Math.round((r.oi_ce / maxOi) * 100)}%;"></div>
+                        <div class="oi-bar-pe" style="width:${Math.round((r.oi_pe / maxOi) * 100)}%;"></div>
                     </div>`;
                 }
             });
@@ -1923,10 +1941,20 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
                     }
                 }
             });
-            renderFsOIBars();
+            if (isReplayMode && fullPayload && fullPayload.candles && replayIndex > 0) {
+                renderFsOIBars(fullPayload.candles[replayIndex - 1].close, replayIndex, fullPayload.candles.length);
+            } else {
+                renderFsOIBars();
+            }
         }
         setInterval(updateTimers, 1000);
-        fsSpot.chart.timeScale().subscribeVisibleLogicalRangeChange(() => renderFsOIBars());
+        fsSpot.chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
+            if (isReplayMode && fullPayload && fullPayload.candles && replayIndex > 0) {
+                renderFsOIBars(fullPayload.candles[replayIndex - 1].close, replayIndex, fullPayload.candles.length);
+            } else {
+                renderFsOIBars();
+            }
+        });
 
         function toggleReplayMode() {
             isReplayMode = !isReplayMode;
@@ -1990,11 +2018,12 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
             const sC = d.candles.slice(0, replayIndex);
             const sE = d.spot_ema9.slice(0, replayIndex);
             const curT = sC[sC.length - 1].time;
+            const curSpotPrice = sC[sC.length - 1].close;
             document.getElementById('replayTimeLbl').innerText = formatIst(curT);
             renderChart(fsSpot, sC, sE, d.day_segments.spot, sLines, 0);
             renderChart(fsCe, (d.ce_candles || []).filter(c => c.time <= curT), (d.ce_ema9 || []).filter(e => e.time <= curT), d.day_segments.ce, cLines, d.levels.ce.target);
             renderChart(fsPe, (d.pe_candles || []).filter(c => c.time <= curT), (d.pe_ema9 || []).filter(e => e.time <= curT), d.day_segments.pe, pLines, d.levels.pe.target);
-            renderFsOIBars();
+            renderFsOIBars(curSpotPrice, replayIndex, d.candles.length);
         }
 
         async function loadFullScreenData(fit = false) {
