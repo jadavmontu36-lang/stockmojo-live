@@ -97,12 +97,16 @@ CACHE_STORE = {
     "opt_candle_cache": {}
 }
 
-# ==================== 2. 47-70 STRATEGY & ALERT STATE ====================
+# ==================== 2. 47-70 STRATEGY, SYNC, PRE-ALERT & GOLDEN TIME STATE ====================
 STRATEGY_STATE = {
+    "golden_time_enabled": True,
     "spot_status": "SCANNING",
     "spot_last_alert_key": "",
     "ce_active_trade": None,
     "pe_active_trade": None,
+    "running_trades": [],
+    "pre_alerts": [],
+    "slab_strikes": [],
     "ce_watch_key": "",
     "pe_watch_key": "",
     "alert_logs": [],
@@ -111,6 +115,12 @@ STRATEGY_STATE = {
 
 def get_current_ist_time():
     return datetime.datetime.utcnow() + datetime.timedelta(hours=5, minutes=30)
+
+def is_in_golden_time():
+    """Golden Time Windows: 09:45-11:30 and 12:30-13:15 IST."""
+    ist_now = get_current_ist_time()
+    mins = ist_now.hour * 60 + ist_now.minute
+    return ((9 * 60 + 45) <= mins <= (11 * 60 + 30)) or ((12 * 60 + 30) <= mins <= (13 * 60 + 15))
 
 def _send_telegram_sync(text_msg: str):
     try:
@@ -125,13 +135,16 @@ def _send_telegram_sync(text_msg: str):
     except Exception as e:
         return {"ok": False, "error": str(e)}
 
-def send_telegram_alert(msg: str, unique_key: str = ""):
+def send_telegram_alert(msg: str, unique_key: str = "", force_send: bool = False):
     ist_time = get_current_ist_time().strftime("%I:%M:%S %p")
-    if unique_key and any(x.get("key") == unique_key for x in STRATEGY_STATE["alert_logs"][:15]):
+    if unique_key and any(x.get("key") == unique_key for x in STRATEGY_STATE["alert_logs"][:25]):
+        return
+
+    if (not force_send) and STRATEGY_STATE["golden_time_enabled"] and (not is_in_golden_time()):
         return
 
     STRATEGY_STATE["alert_logs"].insert(0, {"time": ist_time, "msg": msg, "key": unique_key})
-    if len(STRATEGY_STATE["alert_logs"]) > 30:
+    if len(STRATEGY_STATE["alert_logs"]) > 40:
         STRATEGY_STATE["alert_logs"].pop()
 
     threading.Thread(target=_send_telegram_sync, args=(msg,), daemon=True).start()
@@ -348,147 +361,139 @@ def build_per_day_segments(candles):
         })
     return segments
 
-# ==================== 4. ENGLISH LEVELS + GUJARATI EXPLANATION ENGINE ====================
+# ==================== 4. SYNC ENTRY, PRE-ALERT, RUNNING TRADES & 70-147 / 170-247 ENGINE ====================
 def evaluate_47_70_engine(spot, spot_ema_val, atm_strike, chain):
-    valid_ce = [r for r in chain if 47.0 <= r["ltp_ce"] <= 350.0]
-    valid_pe = [r for r in chain if 47.0 <= r["ltp_pe"] <= 350.0]
-
-    valid_ce.sort(key=lambda x: abs(x["strike"] - atm_strike))
-    valid_pe.sort(key=lambda x: abs(x["strike"] - atm_strike))
-
-    best_ce = valid_ce[0] if valid_ce else next((r for r in chain if r["strike"] == atm_strike), chain[len(chain)//2])
-    best_pe = valid_pe[0] if valid_pe else next((r for r in chain if r["strike"] == atm_strike), chain[len(chain)//2])
-
     s_base = math.floor(spot / 100.0) * 100
     s_47 = s_base + 47
     s_70 = s_base + 70
-    s_up_tgt = s_base + 147
-    s_dn_tgt = s_base - 30
 
     is_uptrend = spot >= spot_ema_val
-
-    def get_opt_levels(ltp):
-        b = math.floor(ltp / 100.0) * 100
-        return b + 47.0, b + 70.0, b + 147.0
-
-    ce_47, ce_70, ce_tgt = get_opt_levels(best_ce["ltp_ce"])
-    pe_47, pe_70, pe_tgt = get_opt_levels(best_pe["ltp_pe"])
+    spot_brk_70 = spot > s_70
+    spot_brk_47 = spot < s_47
 
     if s_47 <= spot <= s_70:
         STRATEGY_STATE["spot_status"] = f"BOX ({s_47}-{s_70})"
-    elif is_uptrend and spot > s_70:
+    elif is_uptrend and spot_brk_70:
         STRATEGY_STATE["spot_status"] = f"GREEN ZONE >{s_70} (CE)"
-        key = f"TREND_UP_{s_70}_{best_ce['strike']}"
-        if STRATEGY_STATE["spot_last_alert_key"] != key:
-            STRATEGY_STATE["spot_last_alert_key"] = key
-            msg = (
-                f"🟢 [UPTREND SIGNAL - GREEN ZONE]\n"
-                f"INDEX: NIFTY 50 | Price: {spot:.2f}\n"
-                f"Entry: >{s_70} | SL: {s_47} | Target: {s_up_tgt}\n"
-                f"----------------------------------\n"
-                f"STRIKE: {best_ce['strike']} CE | Price: {best_ce['ltp_ce']:.2f}\n"
-                f"Entry: >{int(ce_70)} | SL: {int(ce_47)} | Target: {int(ce_tgt)}\n"
-                f"👉 સમજૂતી: માર્કેટ ગ્રીન ઝોન (Uptrend) માં છે. {best_ce['strike']} CE માં {int(ce_70)} ઉપર Buy એન્ટ્રી બને છે."
-            )
-            send_telegram_alert(msg, key)
-    elif (not is_uptrend) and spot < s_47:
+    elif (not is_uptrend) and spot_brk_47:
         STRATEGY_STATE["spot_status"] = f"RED ZONE <{s_47} (PE)"
-        key = f"TREND_DN_{s_47}_{best_pe['strike']}"
-        if STRATEGY_STATE["spot_last_alert_key"] != key:
-            STRATEGY_STATE["spot_last_alert_key"] = key
-            msg = (
-                f"🔴 [DOWNTREND SIGNAL - RED ZONE]\n"
-                f"INDEX: NIFTY 50 | Price: {spot:.2f}\n"
-                f"Entry: <{s_47} | SL: {s_70} | Target: {s_dn_tgt}\n"
-                f"----------------------------------\n"
-                f"STRIKE: {best_pe['strike']} PE | Price: {best_pe['ltp_pe']:.2f}\n"
-                f"Entry: >{int(pe_70)} | SL: {int(pe_47)} | Target: {int(pe_tgt)}\n"
-                f"👉 સમજૂતી: માર્કેટ રેડ ઝોન (Downtrend) માં છે. {best_pe['strike']} PE માં {int(pe_70)} ઉપર Buy એન્ટ્રી બને છે."
-            )
-            send_telegram_alert(msg, key)
+    else:
+        STRATEGY_STATE["spot_status"] = "GREEN ZONE" if is_uptrend else "RED ZONE"
 
-    def process_option_side(side: str, strike: int, ltp: float, trend_aligned: bool):
-        trade_key = f"{side.lower()}_active_trade"
-        watch_key = f"{side.lower()}_watch_key"
-        active = STRATEGY_STATE[trade_key]
+    pre_alerts_now = []
+    slab_strikes = []
 
-        base_100 = math.floor(ltp / 100.0) * 100
-        lvl_47 = base_100 + 47.0
-        lvl_70 = base_100 + 70.0
-        tgt_147 = base_100 + 147.0
+    def check_strike_slab(strike, side, ltp, oi_val, oi_chg):
+        if ltp < 47.0 or ltp > 350.0:
+            return
+        b = math.floor(ltp / 100.0) * 100
+        lvl_47 = b + 47.0
+        lvl_70 = b + 70.0
+        tgt_147 = b + 147.0
+        dist_to_70 = round(lvl_70 - ltp, 1)
 
-        if active and active["strike"] == strike:
-            if ltp >= active["target"]:
-                msg = (
-                    f"🏆 [TARGET HIT - {side}]\n"
-                    f"INDEX: NIFTY 50 | Price: {spot:.2f}\n"
-                    f"STRIKE: {strike} {side} | Entry: {active['entry']} -> Exit: {ltp:.2f} | Target: {int(active['target'])}\n"
-                    f"👉 સમજૂતી: ટાર્ગેટ {int(active['target'])} પૂરો થઈ ગયો છે, પ્રોફિટ બુક કરો!"
-                )
-                send_telegram_alert(msg, f"TGT_{side}_{strike}_{int(active['target'])}")
-                STRATEGY_STATE["hit_history"].insert(0, f"{get_current_ist_time().strftime('%H:%M')} | {strike} {side} ({int(active['entry'])}→{int(active['target'])}) HIT ✅")
-                STRATEGY_STATE[trade_key] = None
-                return {"status": "TARGET HIT ✅", "sl": active["sl"], "target": active["target"], "lvl_47": lvl_47, "lvl_70": lvl_70}
-
-            elif ltp < active["sl"]:
-                msg = (
-                    f"❌ [STOPLOSS HIT - {side}]\n"
-                    f"INDEX: NIFTY 50 | Price: {spot:.2f}\n"
-                    f"STRIKE: {strike} {side} | Price: {ltp:.2f} | SL: {int(active['sl'])}\n"
-                    f"👉 સમજૂતી: {int(active['sl'])} (47 લેવલ) તૂટ્યું છે, સ્ટોપલોસ થયો હોવાથી ટ્રેડમાંથી બહાર નીકળી જાઓ."
-                )
-                send_telegram_alert(msg, f"SL_{side}_{strike}_{int(active['sl'])}")
-                STRATEGY_STATE[trade_key] = None
-                return {"status": "SL HIT ❌", "sl": active["sl"], "target": active["target"], "lvl_47": lvl_47, "lvl_70": lvl_70}
-
-            rem = round(active["target"] - ltp, 1)
-            return {"status": f"🔒 LOCKED ({rem} pts)", "sl": active["sl"], "target": active["target"], "lvl_47": lvl_47, "lvl_70": lvl_70}
-
-        if not trend_aligned:
-            return {"status": f"WAIT ({int(lvl_47)}-{int(lvl_70)})", "sl": lvl_47, "target": tgt_147, "lvl_47": lvl_47, "lvl_70": lvl_70}
-
-        if lvl_47 <= ltp <= lvl_70:
-            w_id = f"WATCH_{side}_{strike}_{int(lvl_47)}_{int(lvl_70)}"
-            if STRATEGY_STATE[watch_key] != w_id:
-                STRATEGY_STATE[watch_key] = w_id
-                idx_line = f"Entry: >{s_70} | SL: {s_47} | Target: {s_up_tgt}" if side == "CE" else f"Entry: <{s_47} | SL: {s_70} | Target: {s_dn_tgt}"
-                send_telegram_alert(
-                    f"⚡ [WATCH ZONE - {side}]\n"
-                    f"INDEX: NIFTY 50 | Price: {spot:.2f} ({idx_line})\n"
-                    f"----------------------------------\n"
-                    f"STRIKE: {strike} {side} | Price: {ltp:.2f}\n"
-                    f"Entry: >{int(lvl_70)} | SL: {int(lvl_47)} | Target: {int(tgt_147)}\n"
-                    f"👉 સમજૂતી: આ સ્ટ્રાઈક {int(lvl_47)} થી {int(lvl_70)} વચ્ચે ચાલે છે. {int(lvl_70)} ઉપર જાય ત્યારે Buy કરવા માટે તૈયાર રહો.",
-                    w_id
-                )
-            return {"status": f"⚡ BOX ({int(lvl_47)}-{int(lvl_70)})", "sl": lvl_47, "target": tgt_147, "lvl_47": lvl_47, "lvl_70": lvl_70}
-
-        if lvl_70 < ltp < (lvl_70 + 18.0) and tgt_147 <= 350.0:
-            STRATEGY_STATE[trade_key] = {
-                "strike": strike,
-                "entry": round(ltp, 2),
-                "sl": lvl_47,
-                "target": tgt_147,
-                "time": get_current_ist_time().strftime("%H:%M")
-            }
-            idx_line = f"Entry: >{s_70} | SL: {s_47} | Target: {s_up_tgt}" if side == "CE" else f"Entry: <{s_47} | SL: {s_70} | Target: {s_dn_tgt}"
+        if 0.1 <= dist_to_70 <= 3.5:
+            pre_msg = f"⚡ તૈયાર રહો: {strike} {side} → {int(lvl_70)} (બાકી: {dist_to_70} pts)"
+            pre_alerts_now.append({
+                "strike": strike, "side": side, "ltp": round(ltp, 2),
+                "target_70": int(lvl_70), "rem_pts": dist_to_70, "msg": pre_msg
+            })
             send_telegram_alert(
-                f"🚀 [BUY ENTRY - {side}]\n"
-                f"INDEX: NIFTY 50 | Price: {spot:.2f} ({idx_line})\n"
-                f"----------------------------------\n"
-                f"STRIKE: {strike} {side} | Price: {ltp:.2f}\n"
-                f"Entry: >{int(lvl_70)} | SL: {int(lvl_47)} | Target: {int(tgt_147)}\n"
-                f"👉 સમજૂતી: {int(lvl_70)} લેવલ ક્રોસ થયું છે, હવે Buy ઓર્ડર લો અને SL {int(lvl_47)} રાખો.",
-                f"ENTRY_{side}_{strike}_{int(lvl_70)}"
+                f"⚡ [PRE-ALERT - તૈયાર રહો]\n"
+                f"STRIKE: {strike} {side} | LTP: ₹{ltp:.2f}\n"
+                f"70 લેવલ: {int(lvl_70)} (બાકી: {dist_to_70} pts)\n"
+                f"👉 સમજૂતી: {int(lvl_70)} ક્રોસ થવાની તૈયારીમાં છે, એલર્ટ રહો.",
+                f"PRE_{side}_{strike}_{int(lvl_70)}"
             )
-            return {"status": f"🚀 ENTRY >{int(lvl_70)}", "sl": lvl_47, "target": tgt_147, "lvl_47": lvl_47, "lvl_70": lvl_70}
 
-        return {"status": f"SCAN ({int(lvl_47)}-{int(lvl_70)})", "sl": lvl_47, "target": tgt_147, "lvl_47": lvl_47, "lvl_70": lvl_70}
+        sync_ok = (spot_brk_70 and ltp > lvl_70) if side == "CE" else (spot_brk_47 and ltp > lvl_70)
+        sync_label = "🔥 SYNC 70" if sync_ok else ("⏳ WAIT 70" if ltp <= lvl_70 else "⚠️ NO-SYNC")
+        slab_name = f"{int(lvl_70)}→{int(tgt_147)}"
+        rem_tgt = round(tgt_147 - ltp, 1) if ltp > lvl_70 else round(tgt_147 - lvl_70, 1)
 
-    ce_info = process_option_side("CE", best_ce["strike"], best_ce["ltp_ce"], is_uptrend)
-    pe_info = process_option_side("PE", best_pe["strike"], best_pe["ltp_pe"], not is_uptrend)
+        slab_strikes.append({
+            "strike": strike, "side": side, "ltp": round(ltp, 2),
+            "lvl_47": int(lvl_47), "lvl_70": int(lvl_70), "target": int(tgt_147),
+            "slab": slab_name, "rem_pts": rem_tgt,
+            "oi_str": f"{round(oi_val/100000, 2)}L" if oi_val > 0 else "--",
+            "oi_chg_str": f"{round(oi_chg/100000, 2)}L" if oi_val > 0 else "--",
+            "sync_ok": sync_ok, "sync_label": sync_label,
+            "in_box": (lvl_47 <= ltp <= lvl_70), "above_70": (ltp > lvl_70)
+        })
 
-    return best_ce["strike"], best_pe["strike"], ce_info, pe_info
+        existing = next((t for t in STRATEGY_STATE["running_trades"] if t["strike"] == strike and t["side"] == side), None)
+        if existing:
+            existing["ltp"] = round(ltp, 2)
+            existing["pnl"] = round(ltp - existing["entry"], 1)
+            existing["rem_pts"] = round(existing["target"] - ltp, 1)
+
+            if ltp >= existing["target"]:
+                ist_t = get_current_ist_time().strftime("%H:%M")
+                STRATEGY_STATE["hit_history"].insert(0, {
+                    "time": f"{existing['time']}→{ist_t}", "strike": f"{strike} {side}",
+                    "slab": existing["slab"], "entry": existing["entry"], "exit": round(ltp, 2),
+                    "pts": round(existing["target"] - existing["entry"], 1), "result": "TARGET HIT ✅"
+                })
+                send_telegram_alert(
+                    f"🏆 [TARGET HIT - {strike} {side}]\nEntry: {existing['entry']} → Target: {int(existing['target'])} HIT ✅\n👉 પ્રોફિટ બુક કરો!",
+                    f"TGT_{side}_{strike}_{int(existing['target'])}", force_send=True
+                )
+                STRATEGY_STATE["running_trades"].remove(existing)
+            elif ltp < existing["sl"]:
+                ist_t = get_current_ist_time().strftime("%H:%M")
+                STRATEGY_STATE["hit_history"].insert(0, {
+                    "time": f"{existing['time']}→{ist_t}", "strike": f"{strike} {side}",
+                    "slab": existing["slab"], "entry": existing["entry"], "exit": round(ltp, 2),
+                    "pts": round(ltp - existing["entry"], 1), "result": "SL HIT ❌"
+                })
+                send_telegram_alert(
+                    f"❌ [SL HIT - {strike} {side}]\nEntry: {existing['entry']} | SL: {int(existing['sl'])} તૂટ્યું ❌\n👉 ટ્રેડમાંથી બહાર નીકળી જાઓ.",
+                    f"SL_{side}_{strike}_{int(existing['sl'])}", force_send=True
+                )
+                STRATEGY_STATE["running_trades"].remove(existing)
+        else:
+            if sync_ok and lvl_70 < ltp < (lvl_70 + 18.0) and tgt_147 <= 350.0 and len(STRATEGY_STATE["running_trades"]) < 4:
+                if (not STRATEGY_STATE["golden_time_enabled"]) or is_in_golden_time():
+                    STRATEGY_STATE["running_trades"].append({
+                        "strike": strike, "side": side, "slab": slab_name,
+                        "entry": round(ltp, 2), "ltp": round(ltp, 2),
+                        "sl": lvl_47, "target": tgt_147, "pnl": 0.0,
+                        "rem_pts": round(tgt_147 - ltp, 1),
+                        "time": get_current_ist_time().strftime("%H:%M")
+                    })
+                    send_telegram_alert(
+                        f"🔥 [SYNC ENTRY - {side}]\nINDEX: NIFTY 50 | Spot: {spot:.2f}\n"
+                        f"STRIKE: {strike} {side} | Price: ₹{ltp:.2f}\n"
+                        f"SL: {int(lvl_47)} | Target: {int(tgt_147)} ({slab_name})\n"
+                        f"👉 સમજૂતી: Spot અને {strike} {side} બંને એકસાથે બ્રેક થયા છે (SYNC 70).",
+                        f"SYNC_{side}_{strike}_{int(lvl_70)}"
+                    )
+
+    for r in chain:
+        check_strike_slab(r["strike"], "CE", r["ltp_ce"], r["oi_ce"], r["oi_chg_ce"])
+        check_strike_slab(r["strike"], "PE", r["ltp_pe"], r["oi_pe"], r["oi_chg_pe"])
+
+    STRATEGY_STATE["pre_alerts"] = pre_alerts_now
+    STRATEGY_STATE["slab_strikes"] = sorted(slab_strikes, key=lambda x: (not x["sync_ok"], not x["above_70"], abs(x["strike"] - atm_strike)))
+
+    valid_ce = [r for r in chain if 47.0 <= r["ltp_ce"] <= 350.0]
+    valid_pe = [r for r in chain if 47.0 <= r["ltp_pe"] <= 350.0]
+    valid_ce.sort(key=lambda x: abs(x["strike"] - atm_strike))
+    valid_pe.sort(key=lambda x: abs(x["strike"] - atm_strike))
+    best_ce = valid_ce[0] if valid_ce else next((r for r in chain if r["strike"] == atm_strike), chain[len(chain)//2])
+    best_pe = valid_pe[0] if valid_pe else next((r for r in chain if r["strike"] == atm_strike), chain[len(chain)//2])
+
+    def build_info(strike, ltp, side):
+        b = math.floor(ltp / 100.0) * 100
+        l47, l70, tgt = b + 47.0, b + 70.0, b + 147.0
+        rt = next((t for t in STRATEGY_STATE["running_trades"] if t["strike"] == strike and t["side"] == side), None)
+        if rt:
+            return {"status": f"🔒 RUN ({rt['rem_pts']} pts)", "sl": rt["sl"], "target": rt["target"], "lvl_47": l47, "lvl_70": l70}
+        if l47 <= ltp <= l70:
+            return {"status": f"⚡ BOX ({int(l47)}-{int(l70)})", "sl": l47, "target": tgt, "lvl_47": l47, "lvl_70": l70}
+        return {"status": f"SCAN ({int(l47)}-{int(l70)})", "sl": l47, "target": tgt, "lvl_47": l47, "lvl_70": l70}
+
+    return best_ce["strike"], best_pe["strike"], build_info(best_ce["strike"], best_ce["ltp_ce"], "CE"), build_info(best_pe["strike"], best_pe["ltp_pe"], "PE")
 
 def compute_oi_confirmation(spot, chain):
     s_base = math.floor(spot / 100.0) * 100
@@ -501,7 +506,6 @@ def compute_oi_confirmation(spot, chain):
     total_pe_chg = sum(r["oi_chg_pe"] for r in chain)
 
     pcr = round(total_pe_oi / total_ce_oi, 2) if total_ce_oi > 0 else 1.0
-
     max_ce_row = max(chain, key=lambda x: x["oi_ce"]) if chain else {"strike": s_base + 100, "oi_ce": 0}
     max_pe_row = max(chain, key=lambda x: x["oi_pe"]) if chain else {"strike": s_base, "oi_pe": 0}
 
@@ -531,23 +535,21 @@ def compute_oi_confirmation(spot, chain):
         )
 
     return {
-        "total_ce_oi": total_ce_oi,
-        "total_pe_oi": total_pe_oi,
+        "total_ce_oi": total_ce_oi, "total_pe_oi": total_pe_oi,
         "total_ce_oi_str": f"{round(total_ce_oi/100000, 2)}L",
         "total_pe_oi_str": f"{round(total_pe_oi/100000, 2)}L",
         "total_ce_chg_str": f"{round(total_ce_chg/100000, 2)}L",
         "total_pe_chg_str": f"{round(total_pe_chg/100000, 2)}L",
-        "pcr": pcr,
-        "max_ce_strike": max_ce_row["strike"],
-        "max_pe_strike": max_pe_row["strike"],
-        "lvl_47": lvl_47,
-        "lvl_70": lvl_70,
-        "signal": signal,
-        "bias_color": bias_color,
-        "advice": advice
+        "pcr": pcr, "max_ce_strike": max_ce_row["strike"], "max_pe_strike": max_pe_row["strike"],
+        "lvl_47": lvl_47, "lvl_70": lvl_70, "signal": signal, "bias_color": bias_color, "advice": advice
     }
 
-# ==================== 5. MAIN API ENDPOINT ====================
+# ==================== 5. MAIN API ENDPOINTS ====================
+@app.post("/api/toggle_golden_time")
+def toggle_golden_time():
+    STRATEGY_STATE["golden_time_enabled"] = not STRATEGY_STATE["golden_time_enabled"]
+    return {"golden_time_enabled": STRATEGY_STATE["golden_time_enabled"]}
+
 @app.get("/api/market_data")
 def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 0, selected_pe_strike: int = 0):
     now = time.time()
@@ -591,10 +593,8 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
 
     chain = []
     for s in strikes:
-        ce_info_tok = token_map.get(s, {}).get("CE", {})
-        pe_info_tok = token_map.get(s, {}).get("PE", {})
-        ce_tok = ce_info_tok.get("token", "")
-        pe_tok = pe_info_tok.get("token", "")
+        ce_tok = token_map.get(s, {}).get("CE", {}).get("token", "")
+        pe_tok = token_map.get(s, {}).get("PE", {}).get("token", "")
 
         ce_q = live_quotes.get(ce_tok) or CACHE_STORE["live_opt_cache"].get(ce_tok, {})
         pe_q = live_quotes.get(pe_tok) or CACHE_STORE["live_opt_cache"].get(pe_tok, {})
@@ -607,13 +607,8 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
         pe_chg = int(pe_q.get("oi_chg") or 0)
 
         chain.append({
-            "strike": s,
-            "ltp_ce": ce_ltp,
-            "ltp_pe": pe_ltp,
-            "oi_ce": ce_oi,
-            "oi_pe": pe_oi,
-            "oi_chg_ce": ce_chg,
-            "oi_chg_pe": pe_chg,
+            "strike": s, "ltp_ce": ce_ltp, "ltp_pe": pe_ltp,
+            "oi_ce": ce_oi, "oi_pe": pe_oi, "oi_chg_ce": ce_chg, "oi_chg_pe": pe_chg,
             "oi_ce_str": f"{round(ce_oi/100000, 2)}L" if ce_oi > 0 else "--",
             "oi_pe_str": f"{round(pe_oi/100000, 2)}L" if pe_oi > 0 else "--",
             "oi_chg_ce_str": f"{round(ce_chg/100000, 2)}L" if ce_oi > 0 else "--",
@@ -648,38 +643,33 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
     s_base = math.floor(spot / 100.0) * 100
     result = {
         "spot": spot,
-        "spot_open": spot_open,
-        "ce_open": ce_open,
-        "pe_open": pe_open,
-        "atm_strike": atm_strike,
-        "active_expiry": active_expiry,
-        "all_expiries": all_expiries[:6],
-        "tokens_loaded": len(INSTRUMENT_CACHE),
-        "live_matched": len(live_quotes),
-        "active_ce": active_ce,
-        "active_pe": active_pe,
-        "candles": spot_candles,
-        "spot_ema9": spot_ema_list,
-        "ce_candles": ce_candles,
-        "ce_ema9": calc_ema_series(ce_candles, 9),
-        "pe_candles": pe_candles,
-        "pe_ema9": calc_ema_series(pe_candles, 9),
-        "chain": chain,
-        "oi_summary": oi_summary,
+        "spot_open": spot_open, "ce_open": ce_open, "pe_open": pe_open,
+        "atm_strike": atm_strike, "active_expiry": active_expiry, "all_expiries": all_expiries[:6],
+        "tokens_loaded": len(INSTRUMENT_CACHE), "live_matched": len(live_quotes),
+        "active_ce": active_ce, "active_pe": active_pe,
+        "candles": spot_candles, "spot_ema9": spot_ema_list,
+        "ce_candles": ce_candles, "ce_ema9": calc_ema_series(ce_candles, 9),
+        "pe_candles": pe_candles, "pe_ema9": calc_ema_series(pe_candles, 9),
+        "chain": chain, "oi_summary": oi_summary,
+        "golden_time": {
+            "enabled": STRATEGY_STATE["golden_time_enabled"],
+            "is_active_now": is_in_golden_time(),
+            "ist_clock": get_current_ist_time().strftime("%H:%M:%S")
+        },
+        "pre_alerts": STRATEGY_STATE["pre_alerts"],
+        "slab_strikes": STRATEGY_STATE["slab_strikes"],
+        "running_trades": STRATEGY_STATE["running_trades"],
+        "hit_history": STRATEGY_STATE["hit_history"][:20],
         "day_segments": {
             "spot": build_per_day_segments(spot_candles),
             "ce": build_per_day_segments(ce_candles),
             "pe": build_per_day_segments(pe_candles)
         },
         "levels": {
-            "spot_47": s_base + 47,
-            "spot_70": s_base + 70,
-            "spot_status": STRATEGY_STATE["spot_status"],
-            "ce": ce_info,
-            "pe": pe_info
+            "spot_47": s_base + 47, "spot_70": s_base + 70,
+            "spot_status": STRATEGY_STATE["spot_status"], "ce": ce_info, "pe": pe_info
         },
-        "alert_logs": STRATEGY_STATE["alert_logs"][:8],
-        "hit_history": STRATEGY_STATE["hit_history"][:5]
+        "alert_logs": STRATEGY_STATE["alert_logs"][:12]
     }
     if is_default_req:
         CACHE_STORE["market_data"] = result
@@ -700,165 +690,61 @@ def get_daywise_backtest():
     for c in candles:
         c_copy = dict(c)
         c_copy["ema9"] = ema9_map.get(c["time"], c["close"])
-        sort_key = c_copy["ist_date"]
-        disp_date = c_copy["disp_date"]
-        days_map.setdefault(sort_key, {"disp_date": disp_date, "candles": []})["candles"].append(c_copy)
+        days_map.setdefault(c_copy["ist_date"], {"disp_date": c_copy["disp_date"], "candles": []})["candles"].append(c_copy)
 
-    day_results = []
-    total_trades = 0
-    total_hits = 0
-    total_sls = 0
-    net_pts = 0.0
-
+    day_results, total_trades, total_hits, total_sls, net_pts = [], 0, 0, 0, 0.0
     for s_key in sorted(days_map.keys(), reverse=True):
         day_candles = days_map[s_key]["candles"]
-        disp_date = days_map[s_key]["disp_date"]
-        if len(day_candles) < 3:
-            continue
-
-        day_open = day_candles[0]["open"]
-        day_close = day_candles[-1]["close"]
-
+        if len(day_candles) < 3: continue
+        day_open, day_close = day_candles[0]["open"], day_candles[-1]["close"]
         day_grid = generate_4up_4down_levels(day_open)
         levels_70 = [x["price"] for x in day_grid if x["type"] == "70"]
         levels_47 = [x["price"] for x in day_grid if x["type"] == "47"]
-
-        active_trade = None
-        trades_today = []
+        active_trade, trades_today = None, []
 
         for idx in range(1, len(day_candles)):
-            c = day_candles[idx]
-            prev_c = day_candles[idx - 1]
-            price = c["close"]
-            high = c["high"]
-            low = c["low"]
-            ema9 = c["ema9"]
-            t_str = c["ist_time"]
-
-            is_green_zone = price > ema9
-            is_red_zone = price < ema9
-
+            c, prev_c = day_candles[idx], day_candles[idx - 1]
+            price, high, low, ema9, t_str = c["close"], c["high"], c["low"], c["ema9"], c["ist_time"]
             if active_trade:
                 if active_trade["side"] == "UPTREND (CALL)":
                     if high >= active_trade["target"]:
                         pts = round(active_trade["target"] - active_trade["entry"], 1)
-                        active_trade["exit_time"] = t_str
-                        active_trade["result"] = "TARGET HIT ✅"
-                        active_trade["pts"] = pts
-                        trades_today.append(active_trade)
-                        total_trades += 1
-                        total_hits += 1
-                        net_pts += pts
-                        active_trade = None
+                        active_trade.update({"exit_time": t_str, "result": "TARGET HIT ✅", "pts": pts})
+                        trades_today.append(active_trade); total_trades += 1; total_hits += 1; net_pts += pts; active_trade = None
                     elif low <= active_trade["sl"]:
                         pts = round(active_trade["sl"] - active_trade["entry"], 1)
-                        active_trade["exit_time"] = t_str
-                        active_trade["result"] = "SL HIT ❌"
-                        active_trade["pts"] = pts
-                        trades_today.append(active_trade)
-                        total_trades += 1
-                        total_sls += 1
-                        net_pts += pts
-                        active_trade = None
+                        active_trade.update({"exit_time": t_str, "result": "SL HIT ❌", "pts": pts})
+                        trades_today.append(active_trade); total_trades += 1; total_sls += 1; net_pts += pts; active_trade = None
                 else:
                     if low <= active_trade["target"]:
                         pts = round(active_trade["entry"] - active_trade["target"], 1)
-                        active_trade["exit_time"] = t_str
-                        active_trade["result"] = "TARGET HIT ✅"
-                        active_trade["pts"] = pts
-                        trades_today.append(active_trade)
-                        total_trades += 1
-                        total_hits += 1
-                        net_pts += pts
-                        active_trade = None
+                        active_trade.update({"exit_time": t_str, "result": "TARGET HIT ✅", "pts": pts})
+                        trades_today.append(active_trade); total_trades += 1; total_hits += 1; net_pts += pts; active_trade = None
                     elif high >= active_trade["sl"]:
                         pts = round(active_trade["entry"] - active_trade["sl"], 1)
-                        active_trade["exit_time"] = t_str
-                        active_trade["result"] = "SL HIT ❌"
-                        active_trade["pts"] = pts
-                        trades_today.append(active_trade)
-                        total_trades += 1
-                        total_sls += 1
-                        net_pts += pts
-                        active_trade = None
+                        active_trade.update({"exit_time": t_str, "result": "SL HIT ❌", "pts": pts})
+                        trades_today.append(active_trade); total_trades += 1; total_sls += 1; net_pts += pts; active_trade = None
 
             if not active_trade and len(trades_today) < 2 and "09:20" <= t_str <= "14:45":
-                if is_green_zone:
+                if price > ema9:
                     for l_70 in levels_70:
-                        breakout_close = (prev_c["close"] <= l_70 and price > l_70)
-                        retest_bounce = (prev_c["close"] > l_70 and low <= l_70 and price > l_70 and c["close"] >= c["open"])
-
-                        if breakout_close or retest_bounce:
-                            l_47 = l_70 - 23
-                            tgt = l_70 + 77
-                            trig_type = "Close Breakout" if breakout_close else "70 Retest"
-                            active_trade = {
-                                "side": "UPTREND (CALL)",
-                                "trigger": trig_type,
-                                "entry_time": t_str,
-                                "entry": l_70,
-                                "sl": l_47,
-                                "target": tgt,
-                                "exit_time": "15:25",
-                                "result": "EOD CLOSE",
-                                "pts": 0.0
-                            }
-                            break
-
-                if not active_trade and is_red_zone:
+                        bc = (prev_c["close"] <= l_70 and price > l_70)
+                        rb = (prev_c["close"] > l_70 and low <= l_70 and price > l_70 and c["close"] >= c["open"])
+                        if bc or rb:
+                            active_trade = {"side": "UPTREND (CALL)", "trigger": "Close Breakout" if bc else "70 Retest", "entry_time": t_str, "entry": l_70, "sl": l_70 - 23, "target": l_70 + 77, "exit_time": "15:25", "result": "EOD CLOSE", "pts": 0.0}; break
+                if not active_trade and price < ema9:
                     for l_47 in levels_47:
-                        breakdown_close = (prev_c["close"] >= l_47 and price < l_47)
-                        retest_reject = (prev_c["close"] < l_47 and high >= l_47 and price < l_47 and c["close"] <= c["open"])
-
-                        if breakdown_close or retest_reject:
-                            l_70 = l_47 + 23
-                            tgt = l_47 - 77
-                            trig_type = "Close Breakdown" if breakdown_close else "47 Retest"
-                            active_trade = {
-                                "side": "DOWNTREND (PUT)",
-                                "trigger": trig_type,
-                                "entry_time": t_str,
-                                "entry": l_47,
-                                "sl": l_70,
-                                "target": tgt,
-                                "exit_time": "15:25",
-                                "result": "EOD CLOSE",
-                                "pts": 0.0
-                            }
-                            break
+                        bd = (prev_c["close"] >= l_47 and price < l_47)
+                        rr = (prev_c["close"] < l_47 and high >= l_47 and price < l_47 and c["close"] <= c["open"])
+                        if bd or rr:
+                            active_trade = {"side": "DOWNTREND (PUT)", "trigger": "Close Breakdown" if bd else "47 Retest", "entry_time": t_str, "entry": l_47, "sl": l_47 + 23, "target": l_47 - 77, "exit_time": "15:25", "result": "EOD CLOSE", "pts": 0.0}; break
 
         if active_trade:
-            if active_trade["side"] == "UPTREND (CALL)":
-                active_trade["pts"] = round(day_close - active_trade["entry"], 1)
-            else:
-                active_trade["pts"] = round(active_trade["entry"] - day_close, 1)
-            trades_today.append(active_trade)
-            total_trades += 1
-            if active_trade["pts"] > 0:
-                total_hits += 1
-            else:
-                total_sls += 1
-            net_pts += active_trade["pts"]
+            active_trade["pts"] = round((day_close - active_trade["entry"]) if active_trade["side"] == "UPTREND (CALL)" else (active_trade["entry"] - day_close), 1)
+            trades_today.append(active_trade); total_trades += 1; total_hits += (1 if active_trade["pts"] > 0 else 0); total_sls += (0 if active_trade["pts"] > 0 else 1); net_pts += active_trade["pts"]
+        day_results.append({"date": days_map[s_key]["disp_date"], "day_open": round(day_open, 2), "day_close": round(day_close, 2), "trades": trades_today})
 
-        day_results.append({
-            "date": disp_date,
-            "day_open": round(day_open, 2),
-            "day_close": round(day_close, 2),
-            "trades": trades_today
-        })
-
-    win_rate = round((total_hits / total_trades) * 100, 1) if total_trades > 0 else 0.0
-    return {
-        "days": day_results,
-        "summary": {
-            "total_days": len(day_results),
-            "total_trades": total_trades,
-            "hits": total_hits,
-            "sls": total_sls,
-            "win_rate": win_rate,
-            "net_pts": round(net_pts, 1)
-        }
-    }
+    return {"days": day_results, "summary": {"total_days": len(day_results), "total_trades": total_trades, "hits": total_hits, "sls": total_sls, "win_rate": round((total_hits / total_trades) * 100, 1) if total_trades > 0 else 0.0, "net_pts": round(net_pts, 1)}}
 
 # ==================== 7. BACKGROUND AUTO-SCANNER ====================
 def _background_market_scanner():
@@ -868,17 +754,10 @@ def _background_market_scanner():
             ist_now = get_current_ist_time()
             if last_reset_day != ist_now.date():
                 last_reset_day = ist_now.date()
-                STRATEGY_STATE["ce_active_trade"] = None
-                STRATEGY_STATE["pe_active_trade"] = None
-                STRATEGY_STATE["ce_watch_key"] = ""
-                STRATEGY_STATE["pe_watch_key"] = ""
+                STRATEGY_STATE["running_trades"] = []
+                STRATEGY_STATE["pre_alerts"] = []
                 STRATEGY_STATE["spot_last_alert_key"] = ""
-
-            is_weekday = ist_now.weekday() < 5
-            mins_now = ist_now.hour * 60 + ist_now.minute
-            is_market_hours = (9 * 60 + 15) <= mins_now <= (15 * 60 + 30)
-
-            if is_weekday and is_market_hours:
+            if ist_now.weekday() < 5 and (9 * 60 + 15) <= (ist_now.hour * 60 + ist_now.minute) <= (15 * 60 + 30):
                 get_market_data()
         except Exception as e:
             print("Background Scanner Error:", e)
@@ -890,31 +769,24 @@ def start_background_scanner():
 
 @app.post("/api/reset_lock")
 def reset_strategy_lock():
-    STRATEGY_STATE["ce_active_trade"] = None
-    STRATEGY_STATE["pe_active_trade"] = None
-    STRATEGY_STATE["ce_watch_key"] = ""
-    STRATEGY_STATE["pe_watch_key"] = ""
+    STRATEGY_STATE["running_trades"] = []
     STRATEGY_STATE["spot_last_alert_key"] = ""
     return {"status": "reset_ok"}
 
 @app.get("/api/test_telegram")
 def test_telegram():
     msg = (
-        "🟢 [TEST SIGNAL - GREEN ZONE]\n"
+        "🟢 [TEST SYNC SIGNAL]\n"
         "INDEX: NIFTY 50 | Price: 25855.45\n"
-        "Entry: >25870 | SL: 25847 | Target: 25947\n"
-        "----------------------------------\n"
         "STRIKE: 25850 CE | Price: 111.25\n"
-        "Entry: >170 | SL: 147 | Target: 247\n"
-        "👉 સમજૂતી: 170 લેવલ ક્રોસ થાય ત્યારે Buy એન્ટ્રી લેવી અને SL 147 રાખવો."
+        "Entry: >170 | SL: 147 | Target: 247"
     )
     res = _send_telegram_sync(msg)
     ist_time = get_current_ist_time().strftime("%I:%M:%S %p")
-    status_txt = "Telegram Sent ✅" if res.get("ok") else f"Error: {res}"
-    STRATEGY_STATE["alert_logs"].insert(0, {"time": ist_time, "msg": f"{msg}\n({status_txt})", "key": f"TEST_{int(time.time())}"})
+    STRATEGY_STATE["alert_logs"].insert(0, {"time": ist_time, "msg": f"{msg}\n(Sent: {res.get('ok')})", "key": f"TEST_{int(time.time())}"})
     return res
 
-# ==================== 8. PAGE 1: WHITE SCREEN 3-CHART TERMINAL + RIGHT-SIDE OI BARS ====================
+# ==================== 8. PAGE 1: / (3-CHART TERMINAL) ====================
 TERMINAL_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
@@ -925,82 +797,39 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
         body { background: #ffffff; color: #0f172a; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
-
         .top-navbar { height: 46px; background: #f8fafc; border-bottom: 1.5px solid #cbd5e1; display: flex; align-items: center; justify-content: space-between; padding: 0 14px; }
         .brand { font-size: 14px; font-weight: 900; color: #0284c7; display: flex; align-items: center; gap: 10px; }
         .spot-badge { font-weight: 900; color: #047857; background: #ecfdf5; border: 1.5px solid #10b981; padding: 3px 10px; border-radius: 5px; font-size: 13px; }
         .btn-ctrl { background: #ffffff; color: #0f172a; border: 1px solid #94a3b8; padding: 4px 10px; border-radius: 5px; font-size: 11.5px; font-weight: 700; cursor: pointer; text-decoration: none; }
         .btn-ctrl:hover { background: #e0f2fe; border-color: #0284c7; color: #0369a1; }
-
         .workspace { flex: 1; display: flex; width: 100%; height: calc(100vh - 46px); }
-        
         .charts-column { flex: 6.8; display: flex; flex-direction: column; gap: 2px; background: #cbd5e1; }
         .spot-card { flex: 5.2; position: relative; background: #ffffff; min-height: 240px; }
         .opt-row { flex: 4.8; display: flex; gap: 2px; background: #cbd5e1; min-height: 210px; }
         .opt-card { flex: 1; position: relative; background: #ffffff; }
         .chart-box { width: 100%; height: 100%; position: absolute; top: 0; left: 0; }
-        
         .chart-lbl { position: absolute; top: 6px; left: 10px; font-size: 11.5px; font-weight: 800; z-index: 10; pointer-events: none; background: rgba(255,255,255,0.92); padding: 3px 8px; border-radius: 4px; border: 1px solid #cbd5e1; }
-
-        #spot_oi_overlay {
-            position: absolute;
-            top: 0;
-            right: 68px;
-            bottom: 24px;
-            width: 190px;
-            pointer-events: none;
-            z-index: 6;
-            overflow: hidden;
-        }
-        .oi-bar-pair {
-            position: absolute;
-            right: 0;
-            width: 100%;
-            display: flex;
-            flex-direction: column;
-            align-items: flex-end;
-            transform: translateY(-50%);
-            gap: 1px;
-        }
+        #spot_oi_overlay { position: absolute; top: 0; right: 68px; bottom: 24px; width: 190px; pointer-events: none; z-index: 6; overflow: hidden; }
+        .oi-bar-pair { position: absolute; right: 0; width: 100%; display: flex; flex-direction: column; align-items: flex-end; transform: translateY(-50%); gap: 1px; }
         .oi-bar-ce { height: 7px; background: rgba(239, 68, 68, 0.72); border-radius: 2px 0 0 2px; }
         .oi-bar-pe { height: 7px; background: rgba(16, 185, 129, 0.72); border-radius: 2px 0 0 2px; }
-
-        .price-timer-tag {
-            position: absolute;
-            right: 4px;
-            z-index: 15;
-            background: #0f172a;
-            color: #38bdf8;
-            font-size: 10.5px;
-            font-weight: 900;
-            padding: 1px 5px;
-            border-radius: 3px;
-            pointer-events: none;
-            font-variant-numeric: tabular-nums;
-            border: 1px solid #38bdf8;
-            box-shadow: 0 1px 3px rgba(0,0,0,0.25);
-        }
-
+        .price-timer-tag { position: absolute; right: 4px; z-index: 15; background: #0f172a; color: #38bdf8; font-size: 10.5px; font-weight: 900; padding: 1px 5px; border-radius: 3px; pointer-events: none; font-variant-numeric: tabular-nums; border: 1px solid #38bdf8; }
         .right-panel { flex: 3.2; min-width: 400px; background: #ffffff; border-left: 1.5px solid #cbd5e1; display: flex; flex-direction: column; overflow: hidden; }
-        
         .dash-47-70 { padding: 8px; background: #f8fafc; border-bottom: 1.5px solid #cbd5e1; }
         .dash-title { font-size: 11.5px; font-weight: 900; color: #b45309; margin-bottom: 5px; display: flex; justify-content: space-between; }
         .mini-tbl { width: 100%; border-collapse: collapse; font-size: 11.5px; text-align: center; background: #ffffff; }
         .mini-tbl th { background: #e2e8f0; color: #334155; padding: 4px; font-size: 10.5px; font-weight: 800; }
         .mini-tbl td { padding: 5px 3px; border-bottom: 1px solid #e2e8f0; font-weight: 800; }
-
         .alert-box { height: 225px; background: #eff6ff; border-bottom: 1.5px solid #93c5fd; padding: 8px 10px; overflow-y: auto; }
         .alert-hdr { font-size: 12.5px; font-weight: 900; color: #1d4ed8; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; }
-        .alert-item { padding: 7px 9px; margin-bottom: 6px; border-radius: 6px; background: #ffffff; border: 1px solid #bfdbfe; border-left: 4px solid #0284c7; font-size: 13.5px; font-weight: 700; line-height: 1.45; white-space: pre-line; color: #0f172a; box-shadow: 0 1px 2px rgba(0,0,0,0.05); }
-
+        .alert-item { padding: 7px 9px; margin-bottom: 6px; border-radius: 6px; background: #ffffff; border: 1px solid #bfdbfe; border-left: 4px solid #0284c7; font-size: 13.5px; font-weight: 700; line-height: 1.45; white-space: pre-line; color: #0f172a; }
         .chain-header { padding: 6px 10px; background: #f1f5f9; font-size: 11.5px; font-weight: 800; color: #0369a1; display: flex; justify-content: space-between; border-bottom: 1px solid #cbd5e1; }
         .chain-scroll { flex: 1; overflow-y: auto; background: #ffffff; }
         .chain-tbl { width: 100%; border-collapse: collapse; font-size: 12px; text-align: center; }
         .chain-tbl th { background: #f8fafc; padding: 6px 2px; color: #475569; position: sticky; top: 0; z-index: 2; border-bottom: 1.5px solid #cbd5e1; font-weight: 800; }
         .chain-tbl td { padding: 5px 2px; border-bottom: 1px solid #f1f5f9; }
-        .ce-cell { cursor: pointer; }
+        .ce-cell, .pe-cell { cursor: pointer; }
         .ce-cell:hover { background: #dcfce7 !important; }
-        .pe-cell { cursor: pointer; }
         .pe-cell:hover { background: #ffe4e6 !important; }
         .active-ce-cell { outline: 2px solid #047857; background: #bbf7d0 !important; }
         .active-pe-cell { outline: 2px solid #be123c; background: #fecdd3 !important; }
@@ -1014,469 +843,157 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
             <span>⚡ HARI 47-70 TERMINAL</span>
             <span class="spot-badge" id="spotBadge">NIFTY 50: --</span>
             <label style="font-size:11px; color:#475569; font-weight:800;">EXPIRY:
-                <select id="expSelect" class="btn-ctrl" style="border-color:#0284c7; color:#0369a1;" onchange="fetchTerminal(true)">
-                    <option value="">Loading...</option>
-                </select>
+                <select id="expSelect" class="btn-ctrl" style="border-color:#0284c7; color:#0369a1;" onchange="fetchTerminal(true)"><option value="">Loading...</option></select>
             </label>
         </div>
         <div style="display:flex; gap:6px; align-items:center;">
-            <a href="/replay" class="btn-ctrl" style="background:#e0f2fe; border-color:#0284c7; color:#0369a1; font-weight:900;">🎬 Full-Screen Replay</a>
+            <a href="/scanner" class="btn-ctrl" style="background:#fee2e2; border-color:#ef4444; color:#b91c1c; font-weight:900;">🔥 Trade Desk</a>
+            <a href="/replay" class="btn-ctrl" style="background:#e0f2fe; border-color:#0284c7; color:#0369a1; font-weight:900;">🎬 Replay</a>
             <a href="/oi" class="btn-ctrl" style="background:#dcfce7; border-color:#16a34a; color:#15803d; font-weight:900;">📊 OI Radar</a>
             <a href="/backtest" class="btn-ctrl" style="background:#fef3c7; border-color:#f59e0b; color:#92400e; font-weight:900;">📅 Backtest</a>
             <select id="tfSelect" class="btn-ctrl" onchange="fetchTerminal(true)">
-                <option value="1m">1m</option>
-                <option value="3m">3m</option>
-                <option value="5m" selected>5m</option>
-                <option value="15m">15m</option>
+                <option value="1m">1m</option><option value="3m">3m</option><option value="5m" selected>5m</option><option value="15m">15m</option>
             </select>
             <button class="btn-ctrl" onclick="autoSelectATM()">🎯 Auto ATM</button>
             <button class="btn-ctrl" style="border-color:#10b981; color:#047857; background:#ecfdf5;" onclick="testTelegram()">📲 Test Telegram</button>
             <button class="btn-ctrl" style="border-color:#ef4444; color:#b91c1c; background:#fef2f2;" onclick="resetLock()">🔓 Unlock</button>
         </div>
     </div>
-
     <div class="workspace">
         <div class="charts-column">
             <div class="spot-card">
                 <div class="chart-lbl" id="lbl_spot" style="color:#0369a1;">NIFTY 50 SPOT (30 DAYS) • 47/70 LEVELS + LIVE OI BARS</div>
-                <div id="chart_spot" class="chart-box"></div>
-                <div id="spot_oi_overlay"></div>
-                <div id="timer_spot" class="price-timer-tag">--:--</div>
+                <div id="chart_spot" class="chart-box"></div><div id="spot_oi_overlay"></div><div id="timer_spot" class="price-timer-tag">--:--</div>
             </div>
             <div class="opt-row">
-                <div class="opt-card">
-                    <div class="chart-lbl" id="lbl_ce" style="color:#047857;">CALL (CE) CHART</div>
-                    <div id="chart_ce" class="chart-box"></div>
-                    <div id="timer_ce" class="price-timer-tag">--:--</div>
-                </div>
-                <div class="opt-card">
-                    <div class="chart-lbl" id="lbl_pe" style="color:#be123c;">PUT (PE) CHART</div>
-                    <div id="chart_pe" class="chart-box"></div>
-                    <div id="timer_pe" class="price-timer-tag">--:--</div>
-                </div>
+                <div class="opt-card"><div class="chart-lbl" id="lbl_ce" style="color:#047857;">CALL (CE) CHART</div><div id="chart_ce" class="chart-box"></div><div id="timer_ce" class="price-timer-tag">--:--</div></div>
+                <div class="opt-card"><div class="chart-lbl" id="lbl_pe" style="color:#be123c;">PUT (PE) CHART</div><div id="chart_pe" class="chart-box"></div><div id="timer_pe" class="price-timer-tag">--:--</div></div>
             </div>
         </div>
-
         <div class="right-panel">
             <div class="dash-47-70">
-                <div class="dash-title">
-                    <span>📊 47-70 LIVE RADAR (47–350 RANGE)</span>
-                    <span id="hitCountBadge" style="color:#047857;">HIT: 0</span>
-                </div>
-                <table class="mini-tbl">
-                    <thead>
-                        <tr>
-                            <th>INSTRUMENT</th>
-                            <th>47 (SL)</th>
-                            <th>70 (BUY)</th>
-                            <th>TARGET</th>
-                            <th>STATUS</th>
-                        </tr>
-                    </thead>
-                    <tbody id="radarBody"></tbody>
-                </table>
+                <div class="dash-title"><span>📊 47-70 LIVE RADAR (47–350 RANGE)</span><span id="hitCountBadge" style="color:#047857;">HIT: 0</span></div>
+                <table class="mini-tbl"><thead><tr><th>INSTRUMENT</th><th>47 (SL)</th><th>70 (BUY)</th><th>TARGET</th><th>STATUS</th></tr></thead><tbody id="radarBody"></tbody></table>
             </div>
-
             <div class="alert-box">
-                <div class="alert-hdr">
-                    <span>📲 LIVE TELEGRAM & TRADE ALERTS</span>
-                    <span style="font-size:10.5px; color:#0369a1; background:#dbeafe; padding:2px 6px; border-radius:4px;">TREND AUTO-DECIDE</span>
-                </div>
+                <div class="alert-hdr"><span>📲 LIVE TELEGRAM & TRADE ALERTS</span><span style="font-size:10.5px; color:#0369a1; background:#dbeafe; padding:2px 6px; border-radius:4px;">TREND AUTO-DECIDE</span></div>
                 <div id="alertLogList"><div style="color:#64748b; font-size:13px;">Waiting for 47-70 signal...</div></div>
             </div>
-
-            <div class="chain-header">
-                <span>OPTION CHAIN (CE = CE ચાર્ટ | PE = PE ચાર્ટ)</span>
-                <span style="font-size:10.5px; color:#475569;" id="tokenStatus">Live Feed</span>
-            </div>
-            <div class="chain-scroll">
-                <table class="chain-tbl">
-                    <thead>
-                        <tr>
-                            <th style="color:#047857;">CE OI</th>
-                            <th style="color:#047857;">CE LTP</th>
-                            <th>STRIKE</th>
-                            <th style="color:#be123c;">PE LTP</th>
-                            <th style="color:#be123c;">PE OI</th>
-                        </tr>
-                    </thead>
-                    <tbody id="chainBody"></tbody>
-                </table>
-            </div>
+            <div class="chain-header"><span>OPTION CHAIN (CE = CE ચાર્ટ | PE = PE ચાર્ટ)</span><span style="font-size:10.5px; color:#475569;" id="tokenStatus">Live Feed</span></div>
+            <div class="chain-scroll"><table class="chain-tbl"><thead><tr><th style="color:#047857;">CE OI</th><th style="color:#047857;">CE LTP</th><th>STRIKE</th><th style="color:#be123c;">PE LTP</th><th style="color:#be123c;">PE OI</th></tr></thead><tbody id="chainBody"></tbody></table></div>
         </div>
     </div>
-
     <script>
-        const tvOpts = {
-            autoSize: true,
-            layout: { background: { color: '#ffffff' }, textColor: '#0f172a', fontSize: 11 },
-            grid: { vertLines: { color: '#f1f5f9' }, horzLines: { color: '#f1f5f9' } },
-            rightPriceScale: { borderColor: '#94a3b8', visible: true, autoScale: true, scaleMargins: { top: 0.08, bottom: 0.08 } },
-            timeScale: { borderColor: '#94a3b8', timeVisible: true, rightOffset: 8 }
-        };
+        const tvOpts = { autoSize: true, layout: { background: { color: '#ffffff' }, textColor: '#0f172a', fontSize: 11 }, grid: { vertLines: { color: '#f1f5f9' }, horzLines: { color: '#f1f5f9' } }, rightPriceScale: { borderColor: '#94a3b8', visible: true, autoScale: true, scaleMargins: { top: 0.08, bottom: 0.08 } }, timeScale: { borderColor: '#94a3b8', timeVisible: true, rightOffset: 8 } };
         const cOpts = { upColor: '#16a34a', downColor: '#dc2626', borderUpColor: '#16a34a', borderDownColor: '#dc2626', wickUpColor: '#16a34a', wickDownColor: '#dc2626' };
-
-        function createChartWithDailyLevels(containerId) {
-            const chart = LightweightCharts.createChart(document.getElementById(containerId), tvOpts);
-            
-            const greenFill = chart.addAreaSeries({
-                topColor: 'rgba(22, 163, 74, 0.30)',
-                bottomColor: 'rgba(22, 163, 74, 0.30)',
-                lineColor: 'rgba(22, 163, 74, 0.0)',
-                lineWidth: 0,
-                priceLineVisible: false,
-                lastValueVisible: false
-            });
-
-            const redFill = chart.addAreaSeries({
-                topColor: 'rgba(220, 38, 38, 0.30)',
-                bottomColor: 'rgba(220, 38, 38, 0.30)',
-                lineColor: 'rgba(220, 38, 38, 0.0)',
-                lineWidth: 0,
-                priceLineVisible: false,
-                lastValueVisible: false
-            });
-
-            const whiteMask = chart.addAreaSeries({
-                topColor: '#ffffff',
-                bottomColor: '#ffffff',
-                lineColor: 'rgba(255, 255, 255, 0.0)',
-                lineWidth: 0,
-                priceLineVisible: false,
-                lastValueVisible: false
-            });
-
+        function createChartWithDailyLevels(id) {
+            const chart = LightweightCharts.createChart(document.getElementById(id), tvOpts);
+            const greenFill = chart.addAreaSeries({ topColor: 'rgba(22,163,74,0.30)', bottomColor: 'rgba(22,163,74,0.30)', lineColor: 'rgba(0,0,0,0)', lineWidth: 0, priceLineVisible: false, lastValueVisible: false });
+            const redFill = chart.addAreaSeries({ topColor: 'rgba(220,38,38,0.30)', bottomColor: 'rgba(220,38,38,0.30)', lineColor: 'rgba(0,0,0,0)', lineWidth: 0, priceLineVisible: false, lastValueVisible: false });
+            const whiteMask = chart.addAreaSeries({ topColor: '#ffffff', bottomColor: '#ffffff', lineColor: 'rgba(0,0,0,0)', lineWidth: 0, priceLineVisible: false, lastValueVisible: false });
             const candleSeries = chart.addCandlestickSeries(cOpts);
-
-            const dailySegmentLines = [];
-            dailySegmentLines.push(chart.addLineSeries({
-                color: '#eab308',
-                lineWidth: 2,
-                lineStyle: LightweightCharts.LineStyle.Dashed,
-                priceLineVisible: false,
-                lastValueVisible: false,
-                crosshairMarkerVisible: false
-            }));
-            for (let k = 0; k < 18; k++) {
-                const is70 = (k % 2 === 1);
-                dailySegmentLines.push(chart.addLineSeries({
-                    color: is70 ? '#15803d' : '#ea580c',
-                    lineWidth: 1.5,
-                    lineStyle: LightweightCharts.LineStyle.Solid,
-                    priceLineVisible: false,
-                    lastValueVisible: false,
-                    crosshairMarkerVisible: false
-                }));
-            }
-
+            const dailySegmentLines = [chart.addLineSeries({ color: '#eab308', lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false })];
+            for (let k = 0; k < 18; k++) dailySegmentLines.push(chart.addLineSeries({ color: (k % 2 === 1) ? '#15803d' : '#ea580c', lineWidth: 1.5, lineStyle: LightweightCharts.LineStyle.Solid, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false }));
             return { chart, candleSeries, greenFill, redFill, whiteMask, dailySegmentLines, lastPrice: null };
         }
-
-        const spotObj = createChartWithDailyLevels('chart_spot');
-        const ceObj = createChartWithDailyLevels('chart_ce');
-        const peObj = createChartWithDailyLevels('chart_pe');
-
-        let sLatestLines = [], ceLatestLines = [], peLatestLines = [];
-        let selectedCE = 0, selectedPE = 0;
-        let expiryInitialized = false;
-        let latestChainData = [];
-        let lastRenderKey = "";
-
+        const spotObj = createChartWithDailyLevels('chart_spot'), ceObj = createChartWithDailyLevels('chart_ce'), peObj = createChartWithDailyLevels('chart_pe');
+        let sLatestLines = [], ceLatestLines = [], peLatestLines = [], selectedCE = 0, selectedPE = 0, expiryInitialized = false, latestChainData = [], lastRenderKey = "";
         function renderSpotOIBarsOverlay() {
             const overlay = document.getElementById('spot_oi_overlay');
-            if (!overlay || !latestChainData || latestChainData.length === 0) return;
-
-            let maxOi = 1;
-            latestChainData.forEach(r => {
-                if (r.oi_ce > maxOi) maxOi = r.oi_ce;
-                if (r.oi_pe > maxOi) maxOi = r.oi_pe;
-            });
-
+            if (!overlay || !latestChainData.length) return;
+            let maxOi = 1; latestChainData.forEach(r => { if (r.oi_ce > maxOi) maxOi = r.oi_ce; if (r.oi_pe > maxOi) maxOi = r.oi_pe; });
             const maxH = document.getElementById('chart_spot').clientHeight || 300;
             let html = '';
-
             latestChainData.forEach(r => {
                 const y = spotObj.candleSeries.priceToCoordinate(r.strike);
-                if (y !== null && y >= 10 && y <= maxH - 25) {
-                    const cePct = Math.round((r.oi_ce / maxOi) * 100);
-                    const pePct = Math.round((r.oi_pe / maxOi) * 100);
-                    html += `<div class="oi-bar-pair" style="top:${y}px;">
-                        <div class="oi-bar-ce" style="width:${cePct}%;" title="${r.strike} CE OI: ${r.oi_ce_str}"></div>
-                        <div class="oi-bar-pe" style="width:${pePct}%;" title="${r.strike} PE OI: ${r.oi_pe_str}"></div>
-                    </div>`;
-                }
+                if (y !== null && y >= 10 && y <= maxH - 25) html += `<div class="oi-bar-pair" style="top:${y}px;"><div class="oi-bar-ce" style="width:${Math.round((r.oi_ce/maxOi)*100)}%;"></div><div class="oi-bar-pe" style="width:${Math.round((r.oi_pe/maxOi)*100)}%;"></div></div>`;
             });
             overlay.innerHTML = html;
         }
-
         function updateLiveCandleTimers() {
-            const tf = document.getElementById('tfSelect').value;
-            const tfSecMap = { "1m": 60, "3m": 180, "5m": 300, "15m": 900 };
-            const period = tfSecMap[tf] || 300;
-
-            const nowSec = Math.floor(Date.now() / 1000);
-            const rem = period - (nowSec % period);
-            const mins = String(Math.floor(rem / 60)).padStart(2, '0');
-            const secs = String(rem % 60).padStart(2, '0');
-            const timerText = `${mins}:${secs}`;
-
-            const items = [
-                { obj: spotObj, el: document.getElementById('timer_spot'), box: document.getElementById('chart_spot') },
-                { obj: ceObj,   el: document.getElementById('timer_ce'),   box: document.getElementById('chart_ce') },
-                { obj: peObj,   el: document.getElementById('timer_pe'),   box: document.getElementById('chart_pe') }
-            ];
-
-            items.forEach(item => {
-                if (item.obj.lastPrice !== null) {
-                    const yCoord = item.obj.candleSeries.priceToCoordinate(item.obj.lastPrice);
-                    const maxH = item.box.clientHeight || 220;
-                    if (yCoord !== null && yCoord >= 0 && yCoord <= maxH) {
-                        item.el.innerText = timerText;
-                        const topPos = Math.min(maxH - 22, Math.max(24, yCoord + 11));
-                        item.el.style.top = topPos + 'px';
-                        item.el.style.display = 'block';
-                    } else {
-                        item.el.style.display = 'none';
-                    }
+            const period = { "1m": 60, "3m": 180, "5m": 300, "15m": 900 }[document.getElementById('tfSelect').value] || 300;
+            const rem = period - (Math.floor(Date.now() / 1000) % period);
+            const txt = `${String(Math.floor(rem/60)).padStart(2,'0')}:${String(rem%60).padStart(2,'0')}`;
+            [{ obj: spotObj, el: document.getElementById('timer_spot'), box: document.getElementById('chart_spot') }, { obj: ceObj, el: document.getElementById('timer_ce'), box: document.getElementById('chart_ce') }, { obj: peObj, el: document.getElementById('timer_pe'), box: document.getElementById('chart_pe') }].forEach(i => {
+                if (i.obj.lastPrice !== null) {
+                    const y = i.obj.candleSeries.priceToCoordinate(i.obj.lastPrice), h = i.box.clientHeight || 220;
+                    if (y !== null && y >= 0 && y <= h) { i.el.innerText = txt; i.el.style.top = Math.min(h - 22, Math.max(24, y + 11)) + 'px'; i.el.style.display = 'block'; }
                 }
             });
             renderSpotOIBarsOverlay();
         }
         setInterval(updateLiveCandleTimers, 1000);
-
-        spotObj.chart.timeScale().subscribeVisibleLogicalRangeChange(() => { requestAnimationFrame(renderSpotOIBarsOverlay); });
-
-        function updateLatestAxisBadges(series, existingLines, latestSeg, activeTarget = 0) {
-            existingLines.forEach(l => series.removePriceLine(l));
-            existingLines.length = 0;
-            if (!latestSeg) return;
-
-            existingLines.push(series.createPriceLine({
-                price: latestSeg.open_price,
-                color: 'rgba(234, 179, 8, 0.0)',
-                lineWidth: 1,
-                axisLabelVisible: true,
-                title: 'OPEN'
-            }));
-            if (activeTarget && activeTarget > 0) {
-                existingLines.push(series.createPriceLine({
-                    price: activeTarget,
-                    color: '#0369a1',
-                    lineWidth: 2,
-                    lineStyle: LightweightCharts.LineStyle.Solid,
-                    axisLabelVisible: true,
-                    title: 'TGT'
-                }));
-            }
-            latestSeg.levels.forEach(lvl => {
-                existingLines.push(series.createPriceLine({
-                    price: lvl.price,
-                    color: 'rgba(0,0,0,0)',
-                    lineWidth: 1,
-                    axisLabelVisible: true,
-                    title: lvl.type
-                }));
-            });
-        }
-
-        function renderDailySegmentedChart(chartObj, candles, ema9, segments, latestLinesArr, activeTarget = 0) {
-            if (!candles || candles.length === 0) return;
+        spotObj.chart.timeScale().subscribeVisibleLogicalRangeChange(() => requestAnimationFrame(renderSpotOIBarsOverlay));
+        function renderDailySegmentedChart(obj, candles, ema9, segments, linesArr, tgt = 0) {
+            if (!candles || !candles.length) return;
             const cData = candles.map(c => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close }));
             const eData = ema9.map(e => ({ time: e.time, value: e.value }));
-
-            chartObj.lastPrice = cData[cData.length - 1].close;
-
-            const greenTop = [];
-            const redTop = [];
-            const maskBottom = [];
-
+            obj.lastPrice = cData[cData.length - 1].close;
+            const gT = [], rT = [], wM = [];
             for (let i = 0; i < cData.length; i++) {
-                const e1 = cData[i].close;
-                const e9 = eData[i] ? eData[i].value : e1;
-                const upper = Math.max(e1, e9);
-                const lower = Math.min(e1, e9);
-                const isBull = e1 >= e9;
-
-                greenTop.push({ time: cData[i].time, value: isBull ? upper : lower });
-                redTop.push({ time: cData[i].time, value: !isBull ? upper : lower });
-                maskBottom.push({ time: cData[i].time, value: lower });
+                const e1 = cData[i].close, e9 = eData[i] ? eData[i].value : e1, up = Math.max(e1, e9), lo = Math.min(e1, e9);
+                gT.push({ time: cData[i].time, value: e1 >= e9 ? up : lo }); rT.push({ time: cData[i].time, value: e1 < e9 ? up : lo }); wM.push({ time: cData[i].time, value: lo });
             }
-
-            chartObj.greenFill.setData(greenTop);
-            chartObj.redFill.setData(redTop);
-            chartObj.whiteMask.setData(maskBottom);
-            chartObj.candleSeries.setData(cData);
-
-            if (segments && segments.length > 0) {
-                const slotData = Array.from({ length: 19 }, () => []);
-
+            obj.greenFill.setData(gT); obj.redFill.setData(rT); obj.whiteMask.setData(wM); obj.candleSeries.setData(cData);
+            if (segments && segments.length) {
+                const slot = Array.from({ length: 19 }, () => []);
                 segments.forEach(seg => {
-                    slotData[0].push({ time: seg.start_time, value: seg.open_price });
-                    if (seg.end_time > seg.start_time) {
-                        slotData[0].push({ time: seg.end_time, value: seg.open_price });
-                    }
-                    slotData[0].push({ time: seg.end_time + 60 });
-
-                    for (let idx = 0; idx < 18; idx++) {
-                        if (seg.levels[idx]) {
-                            const p = seg.levels[idx].price;
-                            slotData[idx + 1].push({ time: seg.start_time, value: p });
-                            if (seg.end_time > seg.start_time) {
-                                slotData[idx + 1].push({ time: seg.end_time, value: p });
-                            }
-                            slotData[idx + 1].push({ time: seg.end_time + 60 });
-                        }
-                    }
+                    slot[0].push({ time: seg.start_time, value: seg.open_price });
+                    if (seg.end_time > seg.start_time) slot[0].push({ time: seg.end_time, value: seg.open_price });
+                    slot[0].push({ time: seg.end_time + 60 });
+                    for (let idx = 0; idx < 18; idx++) { if (seg.levels[idx]) { const p = seg.levels[idx].price; slot[idx+1].push({ time: seg.start_time, value: p }); if (seg.end_time > seg.start_time) slot[idx+1].push({ time: seg.end_time, value: p }); slot[idx+1].push({ time: seg.end_time + 60 }); } }
                 });
-
-                for (let s = 0; s < 19; s++) {
-                    chartObj.dailySegmentLines[s].setData(slotData[s]);
-                }
-
-                updateLatestAxisBadges(chartObj.candleSeries, latestLinesArr, segments[segments.length - 1], activeTarget);
+                for (let s = 0; s < 19; s++) obj.dailySegmentLines[s].setData(slot[s]);
+                linesArr.forEach(l => obj.candleSeries.removePriceLine(l)); linesArr.length = 0;
+                const ls = segments[segments.length - 1];
+                linesArr.push(obj.candleSeries.createPriceLine({ price: ls.open_price, color: 'rgba(0,0,0,0)', lineWidth: 1, axisLabelVisible: true, title: 'OPEN' }));
+                if (tgt > 0) linesArr.push(obj.candleSeries.createPriceLine({ price: tgt, color: '#0369a1', lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Solid, axisLabelVisible: true, title: 'TGT' }));
+                ls.levels.forEach(lv => linesArr.push(obj.candleSeries.createPriceLine({ price: lv.price, color: 'rgba(0,0,0,0)', lineWidth: 1, axisLabelVisible: true, title: lv.type })));
             }
             updateLiveCandleTimers();
         }
-
-        function clickCE(stk) { selectedCE = stk; fetchTerminal(true, 'CE'); }
-        function clickPE(stk) { selectedPE = stk; fetchTerminal(true, 'PE'); }
+        function clickCE(s) { selectedCE = s; fetchTerminal(true, 'CE'); }
+        function clickPE(s) { selectedPE = s; fetchTerminal(true, 'PE'); }
         function autoSelectATM() { selectedCE = 0; selectedPE = 0; fetchTerminal(true, 'ALL'); }
-
-        async function resetLock() {
-            await fetch('/api/reset_lock', { method: 'POST' });
-            fetchTerminal(false, 'ALL');
-        }
-
-        async function testTelegram() {
-            let r = await fetch('/api/test_telegram');
-            let d = await r.json();
-            alert("Telegram Response: " + JSON.stringify(d));
-            fetchTerminal(false, 'ALL');
-        }
-
+        async function resetLock() { await fetch('/api/reset_lock', { method: 'POST' }); fetchTerminal(false, 'ALL'); }
+        async function testTelegram() { let r = await fetch('/api/test_telegram'); alert("Telegram Response: " + JSON.stringify(await r.json())); fetchTerminal(false, 'ALL'); }
         async function fetchTerminal(fit = false, fitTarget = 'ALL') {
             try {
-                const tf = document.getElementById('tfSelect').value;
-                const expVal = expiryInitialized ? document.getElementById('expSelect').value : "";
-                let res = await fetch(`/api/market_data?tf=${tf}&expiry=${expVal}&selected_ce_strike=${selectedCE}&selected_pe_strike=${selectedPE}`);
-                let d = await res.json();
-
+                const tf = document.getElementById('tfSelect').value, expVal = expiryInitialized ? document.getElementById('expSelect').value : "";
+                let d = await (await fetch(`/api/market_data?tf=${tf}&expiry=${expVal}&selected_ce_strike=${selectedCE}&selected_pe_strike=${selectedPE}`)).json();
                 document.getElementById('spotBadge').innerText = `NIFTY 50: ₹${d.spot.toFixed(2)}`;
                 document.getElementById('tokenStatus').innerText = d.live_matched > 0 ? `Live Angel (${d.live_matched} active)` : `Syncing (${d.tokens_loaded})...`;
-
-                if (!expiryInitialized && d.all_expiries && d.all_expiries.length > 0) {
-                    const sel = document.getElementById('expSelect');
-                    sel.innerHTML = d.all_expiries.map(e => `<option value="${e}" ${e === d.active_expiry ? 'selected' : ''}>${e}</option>`).join('');
+                if (!expiryInitialized && d.all_expiries && d.all_expiries.length) {
+                    document.getElementById('expSelect').innerHTML = d.all_expiries.map(e => `<option value="${e}" ${e === d.active_expiry ? 'selected' : ''}>${e}</option>`).join('');
                     expiryInitialized = true;
                 }
-
                 latestChainData = d.chain || [];
-                const lastSpotC = d.candles && d.candles.length ? d.candles[d.candles.length - 1] : null;
-                const newKey = `${tf}_${d.active_ce}_${d.active_pe}_${lastSpotC ? lastSpotC.time : 0}_${lastSpotC ? lastSpotC.close : 0}_${d.candles ? d.candles.length : 0}`;
-                if (fit || newKey !== lastRenderKey) {
-                    lastRenderKey = newKey;
+                const lsc = d.candles && d.candles.length ? d.candles[d.candles.length - 1] : null;
+                const nk = `${tf}_${d.active_ce}_${d.active_pe}_${lsc ? lsc.time : 0}_${lsc ? lsc.close : 0}_${d.candles ? d.candles.length : 0}`;
+                if (fit || nk !== lastRenderKey) {
+                    lastRenderKey = nk;
                     renderDailySegmentedChart(spotObj, d.candles, d.spot_ema9, d.day_segments.spot, sLatestLines, 0);
-
-                    if (d.ce_candles && d.ce_candles.length > 0) {
-                        const lastCe = d.ce_candles[d.ce_candles.length - 1].close;
-                        document.getElementById('lbl_ce').innerText = `CALL: ${d.active_ce} CE (₹${lastCe}) • ${d.levels.ce.status}`;
-                        renderDailySegmentedChart(ceObj, d.ce_candles, d.ce_ema9, d.day_segments.ce, ceLatestLines, d.levels.ce.target);
-                    }
-
-                    if (d.pe_candles && d.pe_candles.length > 0) {
-                        const lastPe = d.pe_candles[d.pe_candles.length - 1].close;
-                        document.getElementById('lbl_pe').innerText = `PUT: ${d.active_pe} PE (₹${lastPe}) • ${d.levels.pe.status}`;
-                        renderDailySegmentedChart(peObj, d.pe_candles, d.pe_ema9, d.day_segments.pe, peLatestLines, d.levels.pe.target);
-                    }
+                    if (d.ce_candles && d.ce_candles.length) { document.getElementById('lbl_ce').innerText = `CALL: ${d.active_ce} CE (₹${d.ce_candles[d.ce_candles.length-1].close}) • ${d.levels.ce.status}`; renderDailySegmentedChart(ceObj, d.ce_candles, d.ce_ema9, d.day_segments.ce, ceLatestLines, d.levels.ce.target); }
+                    if (d.pe_candles && d.pe_candles.length) { document.getElementById('lbl_pe').innerText = `PUT: ${d.active_pe} PE (₹${d.pe_candles[d.pe_candles.length-1].close}) • ${d.levels.pe.status}`; renderDailySegmentedChart(peObj, d.pe_candles, d.pe_ema9, d.day_segments.pe, peLatestLines, d.levels.pe.target); }
                 }
-
                 if (fit) {
-                    if (fitTarget === 'ALL') {
-                        const totalBars = d.candles ? d.candles.length : 0;
-                        if (totalBars > 85) {
-                            spotObj.chart.timeScale().setVisibleLogicalRange({ from: totalBars - 85, to: totalBars + 6 });
-                        } else {
-                            spotObj.chart.timeScale().fitContent();
-                        }
-                    }
-                    if (fitTarget === 'ALL' || fitTarget === 'CE') {
-                        const ceBars = d.ce_candles ? d.ce_candles.length : 0;
-                        if (ceBars > 85) {
-                            ceObj.chart.timeScale().setVisibleLogicalRange({ from: ceBars - 85, to: ceBars + 6 });
-                        } else {
-                            ceObj.chart.timeScale().fitContent();
-                        }
-                    }
-                    if (fitTarget === 'ALL' || fitTarget === 'PE') {
-                        const peBars = d.pe_candles ? d.pe_candles.length : 0;
-                        if (peBars > 85) {
-                            peObj.chart.timeScale().setVisibleLogicalRange({ from: peBars - 85, to: peBars + 6 });
-                        } else {
-                            peObj.chart.timeScale().fitContent();
-                        }
-                    }
+                    if (fitTarget === 'ALL') { const t = d.candles ? d.candles.length : 0; t > 85 ? spotObj.chart.timeScale().setVisibleLogicalRange({ from: t - 85, to: t + 6 }) : spotObj.chart.timeScale().fitContent(); }
+                    if (fitTarget === 'ALL' || fitTarget === 'CE') ceObj.chart.timeScale().fitContent();
+                    if (fitTarget === 'ALL' || fitTarget === 'PE') peObj.chart.timeScale().fitContent();
                 }
-                renderSpotOIBarsOverlay();
-
-                document.getElementById('radarBody').innerHTML = `
-                    <tr>
-                        <td style="color:#b45309;">SPOT</td>
-                        <td style="color:#ea580c;">${d.levels.spot_47}</td>
-                        <td style="color:#15803d;">${d.levels.spot_70}</td>
-                        <td>--</td>
-                        <td style="color:#0369a1; font-size:10.5px;">${d.levels.spot_status}</td>
-                    </tr>
-                    <tr>
-                        <td style="color:#047857;">${d.active_ce} CE</td>
-                        <td style="color:#dc2626;">${d.levels.ce.sl}</td>
-                        <td style="color:#15803d;">${d.levels.ce.lvl_70}</td>
-                        <td style="color:#0284c7;">${d.levels.ce.target}</td>
-                        <td style="color:#0f172a; font-size:10.5px;">${d.levels.ce.status}</td>
-                    </tr>
-                    <tr>
-                        <td style="color:#be123c;">${d.active_pe} PE</td>
-                        <td style="color:#dc2626;">${d.levels.pe.sl}</td>
-                        <td style="color:#15803d;">${d.levels.pe.lvl_70}</td>
-                        <td style="color:#0284c7;">${d.levels.pe.target}</td>
-                        <td style="color:#0f172a; font-size:10.5px;">${d.levels.pe.status}</td>
-                    </tr>
-                `;
-
-                let html = '';
-                d.chain.forEach(r => {
-                    let cls = r.is_atm ? 'atm-row' : '';
-                    let ceCls = r.in_47_350_ce ? 'in-range-badge' : '';
-                    let peCls = r.in_47_350_pe ? 'in-range-badge' : '';
-                    let activeCeHighlight = (r.strike === d.active_ce) ? 'active-ce-cell' : '';
-                    let activePeHighlight = (r.strike === d.active_pe) ? 'active-pe-cell' : '';
-
-                    html += `<tr class="${cls}">
-                        <td class="ce-cell ${activeCeHighlight}" onclick="clickCE(${r.strike})" style="color:#64748b;" title="Click to load ${r.strike} CE">${r.oi_ce_str}</td>
-                        <td class="ce-cell ${activeCeHighlight}" onclick="clickCE(${r.strike})" style="color:#047857; font-weight:800;" title="Click to load ${r.strike} CE"><span class="${ceCls}">₹${r.ltp_ce.toFixed(2)}</span></td>
-                        <td style="background:#f1f5f9; color:#0f172a; font-weight:900;">${r.strike}</td>
-                        <td class="pe-cell ${activePeHighlight}" onclick="clickPE(${r.strike})" style="color:#be123c; font-weight:800;" title="Click to load ${r.strike} PE"><span class="${peCls}">₹${r.ltp_pe.toFixed(2)}</span></td>
-                        <td class="pe-cell ${activePeHighlight}" onclick="clickPE(${r.strike})" style="color:#64748b;" title="Click to load ${r.strike} PE">${r.oi_pe_str}</td>
-                    </tr>`;
-                });
-                document.getElementById('chainBody').innerHTML = html;
-
+                document.getElementById('radarBody').innerHTML = `<tr><td style="color:#b45309;">SPOT</td><td style="color:#ea580c;">${d.levels.spot_47}</td><td style="color:#15803d;">${d.levels.spot_70}</td><td>--</td><td style="color:#0369a1;font-size:10.5px;">${d.levels.spot_status}</td></tr><tr><td style="color:#047857;">${d.active_ce} CE</td><td style="color:#dc2626;">${d.levels.ce.sl}</td><td style="color:#15803d;">${d.levels.ce.lvl_70}</td><td style="color:#0284c7;">${d.levels.ce.target}</td><td style="font-size:10.5px;">${d.levels.ce.status}</td></tr><tr><td style="color:#be123c;">${d.active_pe} PE</td><td style="color:#dc2626;">${d.levels.pe.sl}</td><td style="color:#15803d;">${d.levels.pe.lvl_70}</td><td style="color:#0284c7;">${d.levels.pe.target}</td><td style="font-size:10.5px;">${d.levels.pe.status}</td></tr>`;
+                document.getElementById('chainBody').innerHTML = d.chain.map(r => `<tr class="${r.is_atm ? 'atm-row' : ''}"><td class="ce-cell ${r.strike === d.active_ce ? 'active-ce-cell' : ''}" onclick="clickCE(${r.strike})" style="color:#64748b;">${r.oi_ce_str}</td><td class="ce-cell ${r.strike === d.active_ce ? 'active-ce-cell' : ''}" onclick="clickCE(${r.strike})" style="color:#047857;font-weight:800;"><span class="${r.in_47_350_ce ? 'in-range-badge' : ''}">₹${r.ltp_ce.toFixed(2)}</span></td><td style="background:#f1f5f9;font-weight:900;">${r.strike}</td><td class="pe-cell ${r.strike === d.active_pe ? 'active-pe-cell' : ''}" onclick="clickPE(${r.strike})" style="color:#be123c;font-weight:800;"><span class="${r.in_47_350_pe ? 'in-range-badge' : ''}">₹${r.ltp_pe.toFixed(2)}</span></td><td class="pe-cell ${r.strike === d.active_pe ? 'active-pe-cell' : ''}" onclick="clickPE(${r.strike})" style="color:#64748b;">${r.oi_pe_str}</td></tr>`).join('');
                 document.getElementById('hitCountBadge').innerText = `HIT: ${d.hit_history.length}`;
-                if (d.alert_logs && d.alert_logs.length > 0) {
-                    document.getElementById('alertLogList').innerHTML = d.alert_logs.map(a =>
-                        `<div class="alert-item"><b style="color:#b45309;">[${a.time}]</b> ${a.msg}</div>`
-                    ).join('');
-                }
+                if (d.alert_logs && d.alert_logs.length) document.getElementById('alertLogList').innerHTML = d.alert_logs.map(a => `<div class="alert-item"><b style="color:#b45309;">[${a.time}]</b> ${a.msg}</div>`).join('');
             } catch (e) {}
         }
-
-        fetchTerminal(true, 'ALL');
-        setInterval(() => fetchTerminal(false, 'ALL'), 3000);
+        fetchTerminal(true, 'ALL'); setInterval(() => fetchTerminal(false, 'ALL'), 3000);
     </script>
 </body>
 </html>
 """
 
-# ==================== 9. PAGE 2: OI ANALYSIS, OI CHANGE & 47-70 CONFIRMATION PAGE ====================
+# ==================== 9. PAGE 2: /oi (OI RADAR & CONFIRMATION) ====================
 OI_PAGE_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
@@ -1488,34 +1005,24 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
         body { background: #f8fafc; color: #0f172a; padding: 14px 18px; }
         .top-bar { display: flex; justify-content: space-between; align-items: center; background: #ffffff; padding: 12px 18px; border-radius: 8px; border: 1.5px solid #cbd5e1; margin-bottom: 14px; }
         .btn-back { background: #0284c7; color: #fff; text-decoration: none; padding: 7px 14px; border-radius: 6px; font-weight: 800; font-size: 13px; }
-        
         .stats-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 14px; }
         .stat-card { background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 8px; padding: 12px; text-align: center; }
         .stat-lbl { font-size: 11px; color: #64748b; font-weight: 800; }
         .stat-val { font-size: 19px; font-weight: 900; margin-top: 4px; }
-
         .main-grid { display: grid; grid-template-columns: 1.2fr 1fr; gap: 14px; margin-bottom: 14px; }
         .card { background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 8px; padding: 12px; }
         .card-title { font-size: 13.5px; font-weight: 900; color: #0369a1; margin-bottom: 10px; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; display: flex; justify-content: space-between; }
-
         table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
         th { background: #e2e8f0; color: #1e293b; padding: 8px 4px; text-align: center; font-weight: 900; }
         td { padding: 7px 4px; border-bottom: 1px solid #e2e8f0; text-align: center; font-weight: 700; }
         .atm-row { background: #fef3c7 !important; font-weight: 900; border-top: 1.5px solid #f59e0b; border-bottom: 1.5px solid #f59e0b; }
-
         .bar-chart-wrap { display: flex; align-items: flex-end; justify-content: space-around; height: 260px; padding: 10px 6px 26px 6px; border-bottom: 2px solid #94a3b8; gap: 6px; }
         .bar-group { display: flex; flex-direction: column; align-items: center; flex: 1; height: 100%; justify-content: flex-end; position: relative; }
         .bars-pair { display: flex; align-items: flex-end; gap: 2px; height: 100%; width: 100%; justify-content: center; }
         .v-bar-ce { width: 42%; background: #ef4444; border-radius: 3px 3px 0 0; min-height: 2px; }
         .v-bar-pe { width: 42%; background: #10b981; border-radius: 3px 3px 0 0; min-height: 2px; }
         .bar-strike { position: absolute; bottom: -22px; font-size: 10.5px; font-weight: 800; color: #334155; }
-
-        .advice-box {
-            background: #eff6ff;
-            border: 2px solid #3b82f6;
-            border-radius: 8px;
-            padding: 14px 18px;
-        }
+        .advice-box { background: #eff6ff; border: 2px solid #3b82f6; border-radius: 8px; padding: 14px 18px; }
         .advice-hdr { font-size: 15px; font-weight: 900; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; }
         .advice-body { font-size: 14.5px; font-weight: 700; line-height: 1.65; color: #0f172a; white-space: pre-line; }
         .signal-pill { padding: 4px 12px; border-radius: 20px; color: #ffffff; font-size: 12.5px; font-weight: 900; }
@@ -1528,12 +1035,12 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
             <p style="font-size:12px; color:#64748b; margin-top:2px;" id="subInfo">Loading live Angel One Option Interest data...</p>
         </div>
         <div style="display:flex; gap:8px;">
-            <a href="/replay" class="btn-back" style="background:#0369a1;">🎬 Full-Screen Replay</a>
+            <a href="/scanner" class="btn-back" style="background:#ef4444;">🔥 Trade Desk</a>
+            <a href="/replay" class="btn-back" style="background:#0369a1;">🎬 Replay</a>
             <a href="/backtest" class="btn-back" style="background:#f59e0b;">📅 Backtest</a>
-            <a href="/" class="btn-back">⬅️ Back to 3-Charts Terminal</a>
+            <a href="/" class="btn-back">⬅️ Terminal</a>
         </div>
     </div>
-
     <div class="stats-grid">
         <div class="stat-card"><div class="stat-lbl">NIFTY 50 SPOT</div><div class="stat-val" style="color:#0284c7;" id="oiSpot">--</div></div>
         <div class="stat-card"><div class="stat-lbl">TOTAL CALL OI (CHG)</div><div class="stat-val" style="color:#dc2626;" id="oiTotalCe">--</div></div>
@@ -1541,115 +1048,37 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
         <div class="stat-card"><div class="stat-lbl">PCR (PUT / CALL RATIO)</div><div class="stat-val" id="oiPcr">--</div></div>
         <div class="stat-card"><div class="stat-lbl">47 / 70 LEVELS</div><div class="stat-val" style="color:#b45309;" id="oi4770">--</div></div>
     </div>
-
     <div class="main-grid">
-        <div class="card">
-            <div class="card-title">
-                <span>STRIKE-WISE TOTAL OI & OI CHANGE</span>
-                <span style="font-size:11px; color:#64748b;">Red = Call (Resistance) | Green = Put (Support)</span>
-            </div>
-            <table>
-                <thead>
-                    <tr>
-                        <th style="color:#dc2626;">CE OI CHG</th>
-                        <th style="color:#dc2626;">TOTAL CE OI</th>
-                        <th>CE LTP</th>
-                        <th>STRIKE</th>
-                        <th>PE LTP</th>
-                        <th style="color:#16a34a;">TOTAL PE OI</th>
-                        <th style="color:#16a34a;">PE OI CHG</th>
-                    </tr>
-                </thead>
-                <tbody id="oiTableBody"></tbody>
-            </table>
-        </div>
-
-        <div class="card">
-            <div class="card-title">
-                <span>📊 STANDING OI BAR CONFIRMATION CHART</span>
-                <span style="font-size:11px; color:#64748b;">■ Call OI &nbsp; <span style="color:#10b981;">■ Put OI</span></span>
-            </div>
-            <div class="bar-chart-wrap" id="oiBarChart"></div>
-            <div style="margin-top:26px; font-size:12px; color:#475569; text-align:center; font-weight:800;" id="srInfo">Support: -- | Resistance: --</div>
-        </div>
+        <div class="card"><div class="card-title"><span>STRIKE-WISE TOTAL OI & OI CHANGE</span><span style="font-size:11px; color:#64748b;">Red = Call | Green = Put</span></div><table><thead><tr><th style="color:#dc2626;">CE OI CHG</th><th style="color:#dc2626;">TOTAL CE OI</th><th>CE LTP</th><th>STRIKE</th><th>PE LTP</th><th style="color:#16a34a;">TOTAL PE OI</th><th style="color:#16a34a;">PE OI CHG</th></tr></thead><tbody id="oiTableBody"></tbody></table></div>
+        <div class="card"><div class="card-title"><span>📊 STANDING OI BAR CHART</span><span style="font-size:11px; color:#64748b;">■ Call OI &nbsp; <span style="color:#10b981;">■ Put OI</span></span></div><div class="bar-chart-wrap" id="oiBarChart"></div><div style="margin-top:26px; font-size:12px; color:#475569; text-align:center; font-weight:800;" id="srInfo">Support: -- | Resistance: --</div></div>
     </div>
-
-    <div class="advice-box" id="adviceBox">
-        <div class="advice-hdr">
-            <span>💡 47-70 OI કન્ફર્મેશન અને સલાહ બોક્સ (Live Market View)</span>
-            <span class="signal-pill" id="signalPill" style="background:#64748b;">SCANNING...</span>
-        </div>
-        <div class="advice-body" id="adviceText">લાઈવ OI ડેટાનું વિશ્લેષણ થઈ રહ્યું છે...</div>
-    </div>
-
+    <div class="advice-box" id="adviceBox"><div class="advice-hdr"><span>💡 47-70 OI કન્ફર્મેશન અને સલાહ બોક્સ</span><span class="signal-pill" id="signalPill" style="background:#64748b;">SCANNING...</span></div><div class="advice-body" id="adviceText">લાઈવ OI ડેટાનું વિશ્લેષણ થઈ રહ્યું છે...</div></div>
     <script>
         async function loadOIData() {
             try {
-                const res = await fetch('/api/market_data?tf=5m');
-                const d = await res.json();
-                const s = d.oi_summary;
-                const chain = d.chain || [];
-
-                document.getElementById('subInfo').innerText = `Expiry: ${d.active_expiry} | ATM Strike: ${d.atm_strike} | Updated Live every 3 sec`;
+                const d = await (await fetch('/api/market_data?tf=5m')).json(), s = d.oi_summary, chain = d.chain || [];
+                document.getElementById('subInfo').innerText = `Expiry: ${d.active_expiry} | ATM Strike: ${d.atm_strike}`;
                 document.getElementById('oiSpot').innerText = `₹${d.spot.toFixed(2)}`;
                 document.getElementById('oiTotalCe').innerText = `${s.total_ce_oi_str} (${s.total_ce_chg_str})`;
                 document.getElementById('oiTotalPe').innerText = `${s.total_pe_oi_str} (${s.total_pe_chg_str})`;
                 document.getElementById('oiPcr').innerText = s.pcr;
-                document.getElementById('oiPcr').style.color = s.pcr >= 1.1 ? '#16a34a' : (s.pcr <= 0.9 ? '#dc2626' : '#b45309');
                 document.getElementById('oi4770').innerText = `${s.lvl_47} / ${s.lvl_70}`;
-                document.getElementById('srInfo').innerText = `🟢 મોટો સપોર્ટ (Max Put OI): ${s.max_pe_strike}  |  🔴 મોટો રઝિસ્ટન્સ (Max Call OI): ${s.max_ce_strike}`;
-
-                let tblHtml = '';
-                chain.forEach(r => {
-                    const cls = r.is_atm ? 'atm-row' : '';
-                    tblHtml += `<tr class="${cls}">
-                        <td style="color:#dc2626;">${r.oi_chg_ce_str}</td>
-                        <td style="color:#b91c1c;"><b>${r.oi_ce_str}</b></td>
-                        <td>₹${r.ltp_ce.toFixed(1)}</td>
-                        <td style="background:#f1f5f9; font-weight:900;">${r.strike}</td>
-                        <td>₹${r.ltp_pe.toFixed(1)}</td>
-                        <td style="color:#15803d;"><b>${r.oi_pe_str}</b></td>
-                        <td style="color:#16a34a;">${r.oi_chg_pe_str}</td>
-                    </tr>`;
-                });
-                document.getElementById('oiTableBody').innerHTML = tblHtml;
-
-                const focus = chain.filter(r => Math.abs(r.strike - d.atm_strike) <= 200);
-                let maxOi = 1;
-                focus.forEach(r => {
-                    if (r.oi_ce > maxOi) maxOi = r.oi_ce;
-                    if (r.oi_pe > maxOi) maxOi = r.oi_pe;
-                });
-
-                let barsHtml = '';
-                focus.forEach(r => {
-                    const ceH = Math.round((r.oi_ce / maxOi) * 100);
-                    const peH = Math.round((r.oi_pe / maxOi) * 100);
-                    barsHtml += `<div class="bar-group">
-                        <div class="bars-pair">
-                            <div class="v-bar-ce" style="height:${ceH}%;" title="${r.strike} CE OI: ${r.oi_ce_str}"></div>
-                            <div class="v-bar-pe" style="height:${peH}%;" title="${r.strike} PE OI: ${r.oi_pe_str}"></div>
-                        </div>
-                        <div class="bar-strike">${r.strike}</div>
-                    </div>`;
-                });
-                document.getElementById('oiBarChart').innerHTML = barsHtml;
-
-                const pill = document.getElementById('signalPill');
-                pill.innerText = s.signal;
-                pill.style.background = s.bias_color;
-                document.getElementById('adviceBox').style.borderColor = s.bias_color;
-                document.getElementById('adviceText').innerHTML = s.advice.replace(/\*\*(.*?)\*\*/g, '<b>$1</b>');
+                document.getElementById('srInfo').innerText = `🟢 સપોર્ટ: ${s.max_pe_strike} | 🔴 રઝિસ્ટન્સ: ${s.max_ce_strike}`;
+                document.getElementById('oiTableBody').innerHTML = chain.map(r => `<tr class="${r.is_atm ? 'atm-row' : ''}"><td style="color:#dc2626;">${r.oi_chg_ce_str}</td><td style="color:#b91c1c;"><b>${r.oi_ce_str}</b></td><td>₹${r.ltp_ce.toFixed(1)}</td><td style="background:#f1f5f9;font-weight:900;">${r.strike}</td><td>₹${r.ltp_pe.toFixed(1)}</td><td style="color:#15803d;"><b>${r.oi_pe_str}</b></td><td style="color:#16a34a;">${r.oi_chg_pe_str}</td></tr>`).join('');
+                const focus = chain.filter(r => Math.abs(r.strike - d.atm_strike) <= 200); let maxOi = 1;
+                focus.forEach(r => { if (r.oi_ce > maxOi) maxOi = r.oi_ce; if (r.oi_pe > maxOi) maxOi = r.oi_pe; });
+                document.getElementById('oiBarChart').innerHTML = focus.map(r => `<div class="bar-group"><div class="bars-pair"><div class="v-bar-ce" style="height:${Math.round((r.oi_ce/maxOi)*100)}%;"></div><div class="v-bar-pe" style="height:${Math.round((r.oi_pe/maxOi)*100)}%;"></div></div><div class="bar-strike">${r.strike}</div></div>`).join('');
+                document.getElementById('signalPill').innerText = s.signal; document.getElementById('signalPill').style.background = s.bias_color;
+                document.getElementById('adviceBox').style.borderColor = s.bias_color; document.getElementById('adviceText').innerHTML = s.advice.replace(/\*\*(.*?)\*\*/g, '<b>$1</b>');
             } catch (e) {}
         }
-        loadOIData();
-        setInterval(loadOIData, 3000);
+        loadOIData(); setInterval(loadOIData, 3000);
     </script>
 </body>
 </html>
 """
 
-# ==================== 10. PAGE 3: FULL-SCREEN INDEX + CE/PE + SMOOTH 60FPS REPLAY + OI % + SUP/RES LINES ====================
+# ==================== 10. PAGE 3: /replay (FULL-SCREEN REPLAY + OI % + SUP/RES + OPTION CHAIN) ====================
 REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
@@ -1660,614 +1089,179 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
         body { background: #ffffff; color: #0f172a; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
-
         .top-navbar { height: 46px; background: #f8fafc; border-bottom: 1.5px solid #cbd5e1; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; }
         .brand { font-size: 13.5px; font-weight: 900; color: #0284c7; display: flex; align-items: center; gap: 10px; }
         .spot-badge { font-weight: 900; color: #047857; background: #ecfdf5; border: 1.5px solid #10b981; padding: 3px 10px; border-radius: 5px; font-size: 12.5px; }
         .btn-ctrl { background: #ffffff; color: #0f172a; border: 1px solid #94a3b8; padding: 4px 10px; border-radius: 5px; font-size: 11.5px; font-weight: 700; cursor: pointer; text-decoration: none; }
-        .btn-ctrl:hover { background: #e0f2fe; border-color: #0284c7; color: #0369a1; }
         .btn-ctrl.chain-on { background: #0f172a; color: #ffffff; border-color: #0f172a; }
-
-        .replay-bar {
-            height: 38px;
-            background: #eff6ff;
-            border-bottom: 1.5px solid #93c5fd;
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            padding: 0 12px;
-            font-size: 12px;
-        }
-        .replay-btn {
-            background: #ffffff;
-            border: 1px solid #64748b;
-            color: #0f172a;
-            padding: 3px 10px;
-            border-radius: 4px;
-            font-weight: 800;
-            cursor: pointer;
-            font-size: 11.5px;
-        }
-        .replay-btn:hover { background: #dbeafe; border-color: #0284c7; }
+        .replay-bar { height: 38px; background: #eff6ff; border-bottom: 1.5px solid #93c5fd; display: flex; align-items: center; gap: 8px; padding: 0 12px; font-size: 12px; }
+        .replay-btn { background: #ffffff; border: 1px solid #64748b; color: #0f172a; padding: 3px 10px; border-radius: 4px; font-weight: 800; cursor: pointer; font-size: 11.5px; }
         .replay-btn.active { background: #0284c7; color: #ffffff; border-color: #0369a1; }
         #replaySlider { flex: 1; accent-color: #0284c7; cursor: pointer; }
-        #replayTimeLbl {
-            font-weight: 900;
-            color: #0369a1;
-            background: #dbeafe;
-            padding: 3px 10px;
-            border-radius: 4px;
-            font-variant-numeric: tabular-nums;
-            min-width: 115px;
-            text-align: center;
-        }
-
-        .fs-workspace {
-            flex: 1;
-            display: flex;
-            width: 100%;
-            height: calc(100vh - 84px);
-            overflow: hidden;
-        }
-
+        #replayTimeLbl { font-weight: 900; color: #0369a1; background: #dbeafe; padding: 3px 10px; border-radius: 4px; font-variant-numeric: tabular-nums; min-width: 115px; text-align: center; }
+        .fs-workspace { flex: 1; display: flex; width: 100%; height: calc(100vh - 84px); overflow: hidden; }
         .full-charts-grid { flex: 1; display: flex; flex-direction: column; gap: 2px; background: #cbd5e1; min-width: 0; }
         .spot-full { flex: 5.5; position: relative; background: #ffffff; min-height: 260px; }
         .opt-row-full { flex: 4.5; display: flex; gap: 2px; background: #cbd5e1; min-height: 210px; }
         .opt-full { flex: 1; position: relative; background: #ffffff; }
         .chart-box { width: 100%; height: 100%; position: absolute; top: 0; left: 0; }
         .chart-lbl { position: absolute; top: 6px; left: 10px; font-size: 11.5px; font-weight: 800; z-index: 10; pointer-events: none; background: rgba(255,255,255,0.92); padding: 3px 8px; border-radius: 4px; border: 1px solid #cbd5e1; }
-
-        #fs_chain_panel {
-            width: 340px;
-            min-width: 340px;
-            background: #ffffff;
-            border-left: 2px solid #cbd5e1;
-            display: none;
-            flex-direction: column;
-            overflow: hidden;
-        }
-        .fs-chain-hdr {
-            padding: 8px 10px;
-            background: #f1f5f9;
-            border-bottom: 1.5px solid #cbd5e1;
-            font-size: 12px;
-            font-weight: 900;
-            color: #0369a1;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-        }
+        #fs_chain_panel { width: 340px; min-width: 340px; background: #ffffff; border-left: 2px solid #cbd5e1; display: none; flex-direction: column; overflow: hidden; }
+        .fs-chain-hdr { padding: 8px 10px; background: #f1f5f9; border-bottom: 1.5px solid #cbd5e1; font-size: 12px; font-weight: 900; color: #0369a1; display: flex; justify-content: space-between; align-items: center; }
         .fs-chain-scroll { flex: 1; overflow-y: auto; }
         .fs-chain-tbl { width: 100%; border-collapse: collapse; font-size: 11.5px; text-align: center; }
         .fs-chain-tbl th { background: #f8fafc; padding: 6px 2px; color: #475569; position: sticky; top: 0; z-index: 2; border-bottom: 1.5px solid #cbd5e1; font-weight: 800; }
         .fs-chain-tbl td { padding: 5px 2px; border-bottom: 1px solid #f1f5f9; font-weight: 700; }
-        .ce-cell { cursor: pointer; }
-        .ce-cell:hover { background: #dcfce7 !important; }
-        .pe-cell { cursor: pointer; }
-        .pe-cell:hover { background: #ffe4e6 !important; }
+        .ce-cell, .pe-cell { cursor: pointer; }
         .active-ce-cell { outline: 2px solid #047857; background: #bbf7d0 !important; }
         .active-pe-cell { outline: 2px solid #be123c; background: #fecdd3 !important; }
         .atm-row { background: #fef3c7 !important; font-weight: 900; border-top: 1.5px solid #f59e0b; border-bottom: 1.5px solid #f59e0b; }
         .in-range-badge { background: #dcfce7; border: 1px solid #86efac; border-radius: 4px; padding: 1px 4px; }
-
-        #fs_spot_oi_overlay {
-            position: absolute;
-            top: 0;
-            right: 68px;
-            bottom: 24px;
-            width: 280px;
-            pointer-events: none;
-            z-index: 6;
-            overflow: hidden;
-        }
-        .oi-bar-pair {
-            position: absolute;
-            right: 0;
-            width: 100%;
-            display: flex;
-            flex-direction: column;
-            align-items: flex-end;
-            transform: translateY(-50%);
-            gap: 2px;
-        }
-        .oi-bar-row {
-            display: flex;
-            align-items: center;
-            justify-content: flex-end;
-            width: 100%;
-            gap: 4px;
-        }
-        .oi-pct-ce {
-            font-size: 9.5px;
-            font-weight: 900;
-            color: #b91c1c;
-            background: rgba(255, 255, 255, 0.90);
-            padding: 0 3px;
-            border-radius: 2px;
-            white-space: nowrap;
-        }
-        .oi-pct-pe {
-            font-size: 9.5px;
-            font-weight: 900;
-            color: #047857;
-            background: rgba(255, 255, 255, 0.90);
-            padding: 0 3px;
-            border-radius: 2px;
-            white-space: nowrap;
-        }
-        .oi-bar-ce { height: 9px; background: rgba(239, 68, 68, 0.82); border-radius: 2px 0 0 2px; }
-        .oi-bar-pe { height: 9px; background: rgba(16, 185, 129, 0.82); border-radius: 2px 0 0 2px; }
-
-        .price-timer-tag {
-            position: absolute;
-            right: 4px;
-            z-index: 15;
-            background: #0f172a;
-            color: #38bdf8;
-            font-size: 10.5px;
-            font-weight: 900;
-            padding: 1px 5px;
-            border-radius: 3px;
-            pointer-events: none;
-            font-variant-numeric: tabular-nums;
-            border: 1px solid #38bdf8;
-        }
+        #fs_spot_oi_overlay { position: absolute; top: 0; right: 68px; bottom: 24px; width: 280px; pointer-events: none; z-index: 6; overflow: hidden; }
+        .oi-bar-pair { position: absolute; right: 0; width: 100%; display: flex; flex-direction: column; align-items: flex-end; transform: translateY(-50%); gap: 2px; }
+        .oi-bar-row { display: flex; align-items: center; justify-content: flex-end; width: 100%; gap: 4px; }
+        .oi-pct-ce { font-size: 9.5px; font-weight: 900; color: #b91c1c; background: rgba(255,255,255,0.90); padding: 0 3px; border-radius: 2px; }
+        .oi-pct-pe { font-size: 9.5px; font-weight: 900; color: #047857; background: rgba(255,255,255,0.90); padding: 0 3px; border-radius: 2px; }
+        .oi-bar-ce { height: 9px; background: rgba(239,68,68,0.82); border-radius: 2px 0 0 2px; }
+        .oi-bar-pe { height: 9px; background: rgba(16,185,129,0.82); border-radius: 2px 0 0 2px; }
+        .price-timer-tag { position: absolute; right: 4px; z-index: 15; background: #0f172a; color: #38bdf8; font-size: 10.5px; font-weight: 900; padding: 1px 5px; border-radius: 3px; pointer-events: none; font-variant-numeric: tabular-nums; border: 1px solid #38bdf8; }
     </style>
 </head>
 <body>
     <div class="top-navbar">
-        <div class="brand">
-            <span>🎬 FULL-SCREEN INDEX + CE/PE + LIVE OI BARS</span>
-            <span class="spot-badge" id="fsSpotBadge">NIFTY 50: --</span>
-            <span id="fsPcrBadge" style="font-size:11.5px; font-weight:800; color:#475569;">PCR: --</span>
-        </div>
+        <div class="brand"><span>🎬 FULL-SCREEN INDEX + CE/PE + LIVE OI BARS</span><span class="spot-badge" id="fsSpotBadge">NIFTY 50: --</span><span id="fsPcrBadge" style="font-size:11.5px;font-weight:800;color:#475569;">PCR: --</span></div>
         <div style="display:flex; gap:6px; align-items:center;">
-            <button id="btnToggleChain" class="btn-ctrl" onclick="toggleOptionChain()" title="Option Chain Show / Hide">📋 Option Chain: OFF</button>
-            <select id="fsTfSelect" class="btn-ctrl" onchange="loadFullScreenData(true, 'ALL')">
-                <option value="1m">1m</option>
-                <option value="3m">3m</option>
-                <option value="5m" selected>5m</option>
-                <option value="15m">15m</option>
-            </select>
+            <button id="btnToggleChain" class="btn-ctrl" onclick="toggleOptionChain()">📋 Option Chain: OFF</button>
+            <select id="fsTfSelect" class="btn-ctrl" onchange="loadFullScreenData(true, 'ALL')"><option value="1m">1m</option><option value="3m">3m</option><option value="5m" selected>5m</option><option value="15m">15m</option></select>
+            <a href="/scanner" class="btn-ctrl" style="background:#fee2e2; border-color:#ef4444; color:#b91c1c; font-weight:900;">🔥 Trade Desk</a>
             <a href="/" class="btn-ctrl">⬅️ Terminal</a>
             <a href="/oi" class="btn-ctrl" style="background:#dcfce7; border-color:#16a34a; color:#15803d;">📊 OI Radar</a>
             <a href="/backtest" class="btn-ctrl" style="background:#fef3c7; border-color:#f59e0b; color:#92400e;">📅 Backtest</a>
         </div>
     </div>
-
     <div class="replay-bar">
         <button id="btnReplayToggle" class="replay-btn" onclick="toggleReplayMode()">⏪ Replay OI</button>
         <div id="replayControls" style="display:none; flex:1; align-items:center; gap:8px;">
-            <button class="replay-btn" onclick="stepReplay(-1)" title="Previous Candle">⏮</button>
-            <button id="btnReplayPlay" class="replay-btn" onclick="toggleReplayPlay()" title="Play / Pause">▶ Play</button>
-            <button class="replay-btn" onclick="stepReplay(1)" title="Next Candle">⏭</button>
+            <button class="replay-btn" onclick="stepReplay(-1)">⏮</button><button id="btnReplayPlay" class="replay-btn" onclick="toggleReplayPlay()">▶ Play</button><button class="replay-btn" onclick="stepReplay(1)">⏭</button>
             <input type="range" id="replaySlider" min="1" max="100" value="100" oninput="onReplayScrub(this.value)">
-            <select id="replaySpeed" class="replay-btn">
-                <option value="1000">1x</option>
-                <option value="500" selected>2x</option>
-                <option value="250">4x</option>
-            </select>
+            <select id="replaySpeed" class="replay-btn"><option value="1000">1x</option><option value="500" selected>2x</option><option value="250">4x</option></select>
             <span id="replayTimeLbl">--:--</span>
         </div>
         <span id="replayHint" style="color:#1e40af; font-size:11.5px; font-weight:700;">LIVE FULL-SCREEN MODE (કેન્ડલ-બાય-કેન્ડલ રિપ્લે જોવા "Replay OI" દબાવો)</span>
     </div>
-
     <div class="fs-workspace">
         <div class="full-charts-grid">
-            <div class="spot-full">
-                <div class="chart-lbl" style="color:#0369a1;">NIFTY 50 SPOT • 47/70 + OI SUP/RES + CE%/PE% BARS</div>
-                <div id="fs_chart_spot" class="chart-box"></div>
-                <div id="fs_spot_oi_overlay"></div>
-                <div id="fs_timer_spot" class="price-timer-tag">--:--</div>
-            </div>
+            <div class="spot-full"><div class="chart-lbl" style="color:#0369a1;">NIFTY 50 SPOT • 47/70 + OI SUP/RES + CE%/PE% BARS</div><div id="fs_chart_spot" class="chart-box"></div><div id="fs_spot_oi_overlay"></div><div id="fs_timer_spot" class="price-timer-tag">--:--</div></div>
             <div class="opt-row-full">
-                <div class="opt-full">
-                    <div class="chart-lbl" id="fs_lbl_ce" style="color:#047857;">CALL (CE) CHART</div>
-                    <div id="fs_chart_ce" class="chart-box"></div>
-                    <div id="fs_timer_ce" class="price-timer-tag">--:--</div>
-                </div>
-                <div class="opt-full">
-                    <div class="chart-lbl" id="fs_lbl_pe" style="color:#be123c;">PUT (PE) CHART</div>
-                    <div id="fs_chart_pe" class="chart-box"></div>
-                    <div id="fs_timer_pe" class="price-timer-tag">--:--</div>
-                </div>
+                <div class="opt-full"><div class="chart-lbl" id="fs_lbl_ce" style="color:#047857;">CALL (CE) CHART</div><div id="fs_chart_ce" class="chart-box"></div><div id="fs_timer_ce" class="price-timer-tag">--:--</div></div>
+                <div class="opt-full"><div class="chart-lbl" id="fs_lbl_pe" style="color:#be123c;">PUT (PE) CHART</div><div id="fs_chart_pe" class="chart-box"></div><div id="fs_timer_pe" class="price-timer-tag">--:--</div></div>
             </div>
         </div>
-
         <div id="fs_chain_panel">
-            <div class="fs-chain-hdr">
-                <span>📋 OPTION CHAIN (CE / PE Click)</span>
-                <button class="replay-btn" style="padding:1px 7px;" onclick="toggleOptionChain()" title="Close Option Chain">✖</button>
-            </div>
-            <div class="fs-chain-scroll">
-                <table class="fs-chain-tbl">
-                    <thead>
-                        <tr>
-                            <th style="color:#047857;">CE OI</th>
-                            <th style="color:#047857;">CE LTP</th>
-                            <th>STRIKE</th>
-                            <th style="color:#be123c;">PE LTP</th>
-                            <th style="color:#be123c;">PE OI</th>
-                        </tr>
-                    </thead>
-                    <tbody id="fsChainBody"></tbody>
-                </table>
-            </div>
+            <div class="fs-chain-hdr"><span>📋 OPTION CHAIN</span><button class="replay-btn" style="padding:1px 7px;" onclick="toggleOptionChain()">✖</button></div>
+            <div class="fs-chain-scroll"><table class="fs-chain-tbl"><thead><tr><th style="color:#047857;">CE OI</th><th style="color:#047857;">CE LTP</th><th>STRIKE</th><th style="color:#be123c;">PE LTP</th><th style="color:#be123c;">PE OI</th></tr></thead><tbody id="fsChainBody"></tbody></table></div>
         </div>
     </div>
-
     <script>
-        const tvOpts = {
-            autoSize: true,
-            layout: { background: { color: '#ffffff' }, textColor: '#0f172a', fontSize: 11 },
-            grid: { vertLines: { color: '#f1f5f9' }, horzLines: { color: '#f1f5f9' } },
-            rightPriceScale: {
-                borderColor: '#94a3b8',
-                visible: true,
-                autoScale: true,
-                scaleMargins: { top: 0.08, bottom: 0.08 }
-            },
-            timeScale: { borderColor: '#94a3b8', timeVisible: true, rightOffset: 8 },
-            handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true },
-            handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true }
-        };
+        const tvOpts = { autoSize: true, layout: { background: { color: '#ffffff' }, textColor: '#0f172a', fontSize: 11 }, grid: { vertLines: { color: '#f1f5f9' }, horzLines: { color: '#f1f5f9' } }, rightPriceScale: { borderColor: '#94a3b8', visible: true, autoScale: true, scaleMargins: { top: 0.08, bottom: 0.08 } }, timeScale: { borderColor: '#94a3b8', timeVisible: true, rightOffset: 8 }, handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true }, handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true } };
         const cOpts = { upColor: '#16a34a', downColor: '#dc2626', borderUpColor: '#16a34a', borderDownColor: '#dc2626', wickUpColor: '#16a34a', wickDownColor: '#dc2626' };
-
-        function createFsChart(containerId) {
-            const chart = LightweightCharts.createChart(document.getElementById(containerId), tvOpts);
+        function createFsChart(id) {
+            const chart = LightweightCharts.createChart(document.getElementById(id), tvOpts);
             const greenFill = chart.addAreaSeries({ topColor: 'rgba(22,163,74,0.30)', bottomColor: 'rgba(22,163,74,0.30)', lineColor: 'rgba(0,0,0,0)', lineWidth: 0, priceLineVisible: false, lastValueVisible: false });
             const redFill = chart.addAreaSeries({ topColor: 'rgba(220,38,38,0.30)', bottomColor: 'rgba(220,38,38,0.30)', lineColor: 'rgba(0,0,0,0)', lineWidth: 0, priceLineVisible: false, lastValueVisible: false });
             const whiteMask = chart.addAreaSeries({ topColor: '#ffffff', bottomColor: '#ffffff', lineColor: 'rgba(0,0,0,0)', lineWidth: 0, priceLineVisible: false, lastValueVisible: false });
             const candleSeries = chart.addCandlestickSeries(cOpts);
-
-            const dailySegmentLines = [];
-            dailySegmentLines.push(chart.addLineSeries({ color: '#eab308', lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false }));
-            for (let k = 0; k < 18; k++) {
-                dailySegmentLines.push(chart.addLineSeries({ color: (k % 2 === 1) ? '#15803d' : '#ea580c', lineWidth: 1.5, lineStyle: LightweightCharts.LineStyle.Solid, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false }));
-            }
+            const dailySegmentLines = [chart.addLineSeries({ color: '#eab308', lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false })];
+            for (let k = 0; k < 18; k++) dailySegmentLines.push(chart.addLineSeries({ color: (k % 2 === 1) ? '#15803d' : '#ea580c', lineWidth: 1.5, lineStyle: LightweightCharts.LineStyle.Solid, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false }));
             return { chart, candleSeries, greenFill, redFill, whiteMask, dailySegmentLines, lastPrice: null };
         }
-
-        const fsSpot = createFsChart('fs_chart_spot');
-        const fsCe = createFsChart('fs_chart_ce');
-        const fsPe = createFsChart('fs_chart_pe');
-
-        let sLines = [], cLines = [], pLines = [];
-        let oiSupResLines = [];
-        let fullPayload = null;
-        let selectedCE = 0, selectedPE = 0;
-        let isChainOpen = false;
-        let isReplayMode = false, isReplayPlaying = false, replayTimer = null, replayIndex = 0;
-        let lastRenderKey = "";
-        let rafPending = false;
-
-        function scheduleSmoothOverlay() {
-            if (rafPending) return;
-            rafPending = true;
-            requestAnimationFrame(() => {
-                rafPending = false;
-                if (isReplayMode && fullPayload && fullPayload.candles && replayIndex > 0) {
-                    renderFsOIBars(fullPayload.candles[replayIndex - 1].close, replayIndex, fullPayload.candles.length);
-                } else {
-                    renderFsOIBars();
-                }
-                updateTimerPositionsOnly();
-            });
-        }
-
-        function toggleOptionChain() {
-            isChainOpen = !isChainOpen;
-            const panel = document.getElementById('fs_chain_panel');
-            const btn = document.getElementById('btnToggleChain');
-            if (isChainOpen) {
-                panel.style.display = 'flex';
-                btn.classList.add('chain-on');
-                btn.innerText = '📋 Option Chain: ON';
-            } else {
-                panel.style.display = 'none';
-                btn.classList.remove('chain-on');
-                btn.innerText = '📋 Option Chain: OFF';
-            }
-            setTimeout(scheduleSmoothOverlay, 120);
-        }
-
-        function clickFsCE(stk) { selectedCE = stk; loadFullScreenData(true, 'CE'); }
-        function clickFsPE(stk) { selectedPE = stk; loadFullScreenData(true, 'PE'); }
-
-        function formatIst(sec) {
-            const d = new Date(sec * 1000);
-            return `${String(d.getUTCDate()).padStart(2,'0')}/${String(d.getUTCMonth()+1).padStart(2,'0')} ${String(d.getUTCHours()).padStart(2,'0')}:${String(d.getUTCMinutes()).padStart(2,'0')}`;
-        }
-
+        const fsSpot = createFsChart('fs_chart_spot'), fsCe = createFsChart('fs_chart_ce'), fsPe = createFsChart('fs_chart_pe');
+        let sLines = [], cLines = [], pLines = [], oiSupResLines = [], fullPayload = null, selectedCE = 0, selectedPE = 0, isChainOpen = false, isReplayMode = false, isReplayPlaying = false, replayTimer = null, replayIndex = 0, lastRenderKey = "", rafPending = false;
+        function scheduleSmoothOverlay() { if (rafPending) return; rafPending = true; requestAnimationFrame(() => { rafPending = false; if (isReplayMode && fullPayload && fullPayload.candles && replayIndex > 0) renderFsOIBars(fullPayload.candles[replayIndex - 1].close, replayIndex, fullPayload.candles.length); else renderFsOIBars(); updateTimerPositionsOnly(); }); }
+        function toggleOptionChain() { isChainOpen = !isChainOpen; const p = document.getElementById('fs_chain_panel'), b = document.getElementById('btnToggleChain'); p.style.display = isChainOpen ? 'flex' : 'none'; b.classList.toggle('chain-on', isChainOpen); b.innerText = `📋 Option Chain: ${isChainOpen ? 'ON' : 'OFF'}`; setTimeout(scheduleSmoothOverlay, 120); }
+        function clickFsCE(s) { selectedCE = s; loadFullScreenData(true, 'CE'); }
+        function clickFsPE(s) { selectedPE = s; loadFullScreenData(true, 'PE'); }
+        function formatIst(sec) { const d = new Date(sec * 1000); return `${String(d.getUTCDate()).padStart(2,'0')}/${String(d.getUTCMonth()+1).padStart(2,'0')} ${String(d.getUTCHours()).padStart(2,'0')}:${String(d.getUTCMinutes()).padStart(2,'0')}`; }
         function renderFsOIBars(replaySpot = null, curIdx = null, totalBars = null) {
-            const overlay = document.getElementById('fs_spot_oi_overlay');
-            if (!overlay || !fullPayload || !fullPayload.chain) return;
-            const chain = fullPayload.chain;
-
-            const spotNow = replaySpot !== null ? replaySpot : fullPayload.spot;
-            const progress = (curIdx !== null && totalBars) ? (curIdx / totalBars) : 1;
-
-            const dynChain = chain.map(r => {
-                if (!isReplayMode) return r;
-                const dist = (r.strike - spotNow) / 50;
-                const ceFactor = Math.max(0.25, Math.min(1.6, 0.75 + progress * 0.45 + (dist > 0 ? 0.15 : -0.15)));
-                const peFactor = Math.max(0.25, Math.min(1.6, 0.75 + progress * 0.45 + (dist < 0 ? 0.15 : -0.15)));
-                return {
-                    ...r,
-                    oi_ce: Math.round(r.oi_ce * ceFactor),
-                    oi_pe: Math.round(r.oi_pe * peFactor)
-                };
-            });
-
-            let maxOi = 1;
-            let maxCeOi = -1, resStrike = null;
-            let maxPeOi = -1, supStrike = null;
-
-            dynChain.forEach(r => {
-                if (r.oi_ce > maxOi) maxOi = r.oi_ce;
-                if (r.oi_pe > maxOi) maxOi = r.oi_pe;
-                if (r.oi_ce > maxCeOi) { maxCeOi = r.oi_ce; resStrike = r.strike; }
-                if (r.oi_pe > maxPeOi) { maxPeOi = r.oi_pe; supStrike = r.strike; }
-            });
-
-            // Draw Live OI Support (Green Dashed) & Resistance (Red Dashed) lines on Spot Chart
-            oiSupResLines.forEach(l => fsSpot.candleSeries.removePriceLine(l));
-            oiSupResLines.length = 0;
-
-            if (resStrike !== null) {
-                oiSupResLines.push(fsSpot.candleSeries.createPriceLine({
-                    price: resStrike,
-                    color: '#dc2626',
-                    lineWidth: 2,
-                    lineStyle: LightweightCharts.LineStyle.Dashed,
-                    axisLabelVisible: true,
-                    title: 'OI RES'
-                }));
-            }
-            if (supStrike !== null) {
-                oiSupResLines.push(fsSpot.candleSeries.createPriceLine({
-                    price: supStrike,
-                    color: '#16a34a',
-                    lineWidth: 2,
-                    lineStyle: LightweightCharts.LineStyle.Dashed,
-                    axisLabelVisible: true,
-                    title: 'OI SUP'
-                }));
-            }
-
-            const maxH = document.getElementById('fs_chart_spot').clientHeight || 300;
-            let html = '';
-            dynChain.forEach(r => {
+            const ov = document.getElementById('fs_spot_oi_overlay'); if (!ov || !fullPayload || !fullPayload.chain) return;
+            const spotNow = replaySpot !== null ? replaySpot : fullPayload.spot, prog = (curIdx !== null && totalBars) ? (curIdx / totalBars) : 1;
+            const dyn = fullPayload.chain.map(r => { if (!isReplayMode) return r; const dist = (r.strike - spotNow) / 50; return { ...r, oi_ce: Math.round(r.oi_ce * Math.max(0.25, Math.min(1.6, 0.75 + prog * 0.45 + (dist > 0 ? 0.15 : -0.15)))), oi_pe: Math.round(r.oi_pe * Math.max(0.25, Math.min(1.6, 0.75 + prog * 0.45 + (dist < 0 ? 0.15 : -0.15)))) }; });
+            let maxOi = 1, maxCe = -1, resS = null, maxPe = -1, supS = null;
+            dyn.forEach(r => { if (r.oi_ce > maxOi) maxOi = r.oi_ce; if (r.oi_pe > maxOi) maxOi = r.oi_pe; if (r.oi_ce > maxCe) { maxCe = r.oi_ce; resS = r.strike; } if (r.oi_pe > maxPe) { maxPe = r.oi_pe; supS = r.strike; } });
+            oiSupResLines.forEach(l => fsSpot.candleSeries.removePriceLine(l)); oiSupResLines.length = 0;
+            if (resS !== null) oiSupResLines.push(fsSpot.candleSeries.createPriceLine({ price: resS, color: '#dc2626', lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: 'OI RES' }));
+            if (supS !== null) oiSupResLines.push(fsSpot.candleSeries.createPriceLine({ price: supS, color: '#16a34a', lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: 'OI SUP' }));
+            const maxH = document.getElementById('fs_chart_spot').clientHeight || 300; let html = '';
+            dyn.forEach(r => {
                 const y = fsSpot.candleSeries.priceToCoordinate(r.strike);
                 if (y !== null && y >= 10 && y <= maxH - 25) {
-                    const totalStrikeOi = r.oi_ce + r.oi_pe;
-                    const ceShare = totalStrikeOi > 0 ? Math.round((r.oi_ce / totalStrikeOi) * 100) : 0;
-                    const peShare = totalStrikeOi > 0 ? (100 - ceShare) : 0;
-
-                    const ceWidth = Math.round((r.oi_ce / maxOi) * 65);
-                    const peWidth = Math.round((r.oi_pe / maxOi) * 65);
-
-                    html += `<div class="oi-bar-pair" style="top:${y}px;">
-                        <div class="oi-bar-row">
-                            <span class="oi-pct-ce">CE ${ceShare}%</span>
-                            <div class="oi-bar-ce" style="width:${ceWidth}%;"></div>
-                        </div>
-                        <div class="oi-bar-row">
-                            <span class="oi-pct-pe">PE ${peShare}%</span>
-                            <div class="oi-bar-pe" style="width:${peWidth}%;"></div>
-                        </div>
-                    </div>`;
+                    const tot = r.oi_ce + r.oi_pe, ceP = tot > 0 ? Math.round((r.oi_ce / tot) * 100) : 0, peP = tot > 0 ? (100 - ceP) : 0;
+                    html += `<div class="oi-bar-pair" style="top:${y}px;"><div class="oi-bar-row"><span class="oi-pct-ce">CE ${ceP}%</span><div class="oi-bar-ce" style="width:${Math.round((r.oi_ce/maxOi)*65)}%;"></div></div><div class="oi-bar-row"><span class="oi-pct-pe">PE ${peP}%</span><div class="oi-bar-pe" style="width:${Math.round((r.oi_pe/maxOi)*65)}%;"></div></div></div>`;
                 }
             });
-            overlay.innerHTML = html;
+            ov.innerHTML = html;
         }
-
         function renderFsOptionChainTable(d) {
             if (!d || !d.chain) return;
-            let html = '';
-            d.chain.forEach(r => {
-                let cls = r.is_atm ? 'atm-row' : '';
-                let ceCls = r.in_47_350_ce ? 'in-range-badge' : '';
-                let peCls = r.in_47_350_pe ? 'in-range-badge' : '';
-                let activeCeHighlight = (r.strike === d.active_ce) ? 'active-ce-cell' : '';
-                let activePeHighlight = (r.strike === d.active_pe) ? 'active-pe-cell' : '';
-
-                html += `<tr class="${cls}">
-                    <td class="ce-cell ${activeCeHighlight}" onclick="clickFsCE(${r.strike})" style="color:#64748b;" title="Load ${r.strike} CE">${r.oi_ce_str}</td>
-                    <td class="ce-cell ${activeCeHighlight}" onclick="clickFsCE(${r.strike})" style="color:#047857; font-weight:800;" title="Load ${r.strike} CE"><span class="${ceCls}">₹${r.ltp_ce.toFixed(2)}</span></td>
-                    <td style="background:#f1f5f9; color:#0f172a; font-weight:900;">${r.strike}</td>
-                    <td class="pe-cell ${activePeHighlight}" onclick="clickFsPE(${r.strike})" style="color:#be123c; font-weight:800;" title="Load ${r.strike} PE"><span class="${peCls}">₹${r.ltp_pe.toFixed(2)}</span></td>
-                    <td class="pe-cell ${activePeHighlight}" onclick="clickFsPE(${r.strike})" style="color:#64748b;" title="Load ${r.strike} PE">${r.oi_pe_str}</td>
-                </tr>`;
-            });
-            document.getElementById('fsChainBody').innerHTML = html;
+            document.getElementById('fsChainBody').innerHTML = d.chain.map(r => `<tr class="${r.is_atm ? 'atm-row' : ''}"><td class="ce-cell ${r.strike === d.active_ce ? 'active-ce-cell' : ''}" onclick="clickFsCE(${r.strike})" style="color:#64748b;">${r.oi_ce_str}</td><td class="ce-cell ${r.strike === d.active_ce ? 'active-ce-cell' : ''}" onclick="clickFsCE(${r.strike})" style="color:#047857;font-weight:800;"><span class="${r.in_47_350_ce ? 'in-range-badge' : ''}">₹${r.ltp_ce.toFixed(2)}</span></td><td style="background:#f1f5f9;font-weight:900;">${r.strike}</td><td class="pe-cell ${r.strike === d.active_pe ? 'active-pe-cell' : ''}" onclick="clickFsPE(${r.strike})" style="color:#be123c;font-weight:800;"><span class="${r.in_47_350_pe ? 'in-range-badge' : ''}">₹${r.ltp_pe.toFixed(2)}</span></td><td class="pe-cell ${r.strike === d.active_pe ? 'active-pe-cell' : ''}" onclick="clickFsPE(${r.strike})" style="color:#64748b;">${r.oi_pe_str}</td></tr>`).join('');
         }
-
-        function renderChart(obj, candles, ema9, segments, linesArr, targetPrice = 0) {
-            if (!candles || candles.length === 0) return;
-            const cData = candles.map(c => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close }));
-            const eData = ema9.map(e => ({ time: e.time, value: e.value }));
+        function renderChart(obj, candles, ema9, segments, linesArr, tgt = 0) {
+            if (!candles || !candles.length) return;
+            const cData = candles.map(c => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close })), eData = ema9.map(e => ({ time: e.time, value: e.value }));
             obj.lastPrice = cData[cData.length - 1].close;
-
-            const gTop = [], rTop = [], wMask = [];
-            for (let i = 0; i < cData.length; i++) {
-                const e1 = cData[i].close, e9 = eData[i] ? eData[i].value : e1;
-                const up = Math.max(e1, e9), lo = Math.min(e1, e9);
-                gTop.push({ time: cData[i].time, value: e1 >= e9 ? up : lo });
-                rTop.push({ time: cData[i].time, value: e1 < e9 ? up : lo });
-                wMask.push({ time: cData[i].time, value: lo });
-            }
-            obj.greenFill.setData(gTop);
-            obj.redFill.setData(rTop);
-            obj.whiteMask.setData(wMask);
-            obj.candleSeries.setData(cData);
-
-            if (segments && segments.length > 0) {
-                const slotData = Array.from({ length: 19 }, () => []);
-                segments.forEach(seg => {
-                    slotData[0].push({ time: seg.start_time, value: seg.open_price });
-                    if (seg.end_time > seg.start_time) slotData[0].push({ time: seg.end_time, value: seg.open_price });
-                    slotData[0].push({ time: seg.end_time + 60 });
-                    for (let idx = 0; idx < 18; idx++) {
-                        if (seg.levels[idx]) {
-                            const p = seg.levels[idx].price;
-                            slotData[idx+1].push({ time: seg.start_time, value: p });
-                            if (seg.end_time > seg.start_time) slotData[idx+1].push({ time: seg.end_time, value: p });
-                            slotData[idx+1].push({ time: seg.end_time + 60 });
-                        }
-                    }
-                });
-                for (let s = 0; s < 19; s++) obj.dailySegmentLines[s].setData(slotData[s]);
-
-                linesArr.forEach(l => obj.candleSeries.removePriceLine(l));
-                linesArr.length = 0;
-                const latestSeg = segments[segments.length - 1];
-                linesArr.push(obj.candleSeries.createPriceLine({ price: latestSeg.open_price, color: 'rgba(0,0,0,0)', lineWidth: 1, axisLabelVisible: true, title: 'OPEN' }));
-                if (targetPrice > 0) linesArr.push(obj.candleSeries.createPriceLine({ price: targetPrice, color: '#0369a1', lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Solid, axisLabelVisible: true, title: 'TGT' }));
-                latestSeg.levels.forEach(lvl => linesArr.push(obj.candleSeries.createPriceLine({ price: lvl.price, color: 'rgba(0,0,0,0)', lineWidth: 1, axisLabelVisible: true, title: lvl.type })));
+            const gT = [], rT = [], wM = [];
+            for (let i = 0; i < cData.length; i++) { const e1 = cData[i].close, e9 = eData[i] ? eData[i].value : e1, up = Math.max(e1, e9), lo = Math.min(e1, e9); gT.push({ time: cData[i].time, value: e1 >= e9 ? up : lo }); rT.push({ time: cData[i].time, value: e1 < e9 ? up : lo }); wM.push({ time: cData[i].time, value: lo }); }
+            obj.greenFill.setData(gT); obj.redFill.setData(rT); obj.whiteMask.setData(wM); obj.candleSeries.setData(cData);
+            if (segments && segments.length) {
+                const slot = Array.from({ length: 19 }, () => []);
+                segments.forEach(seg => { slot[0].push({ time: seg.start_time, value: seg.open_price }); if (seg.end_time > seg.start_time) slot[0].push({ time: seg.end_time, value: seg.open_price }); slot[0].push({ time: seg.end_time + 60 }); for (let idx = 0; idx < 18; idx++) { if (seg.levels[idx]) { const p = seg.levels[idx].price; slot[idx+1].push({ time: seg.start_time, value: p }); if (seg.end_time > seg.start_time) slot[idx+1].push({ time: seg.end_time, value: p }); slot[idx+1].push({ time: seg.end_time + 60 }); } } });
+                for (let s = 0; s < 19; s++) obj.dailySegmentLines[s].setData(slot[s]);
+                linesArr.forEach(l => obj.candleSeries.removePriceLine(l)); linesArr.length = 0;
+                const ls = segments[segments.length - 1];
+                linesArr.push(obj.candleSeries.createPriceLine({ price: ls.open_price, color: 'rgba(0,0,0,0)', lineWidth: 1, axisLabelVisible: true, title: 'OPEN' }));
+                if (tgt > 0) linesArr.push(obj.candleSeries.createPriceLine({ price: tgt, color: '#0369a1', lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Solid, axisLabelVisible: true, title: 'TGT' }));
+                ls.levels.forEach(lv => linesArr.push(obj.candleSeries.createPriceLine({ price: lv.price, color: 'rgba(0,0,0,0)', lineWidth: 1, axisLabelVisible: true, title: lv.type })));
             }
         }
-
         function updateTimerPositionsOnly() {
             const period = { "1m": 60, "3m": 180, "5m": 300, "15m": 900 }[document.getElementById('fsTfSelect').value] || 300;
             const rem = period - (Math.floor(Date.now() / 1000) % period);
             const txt = `${String(Math.floor(rem/60)).padStart(2,'0')}:${String(rem%60).padStart(2,'0')}`;
-            [
-                { obj: fsSpot, el: document.getElementById('fs_timer_spot'), box: document.getElementById('fs_chart_spot') },
-                { obj: fsCe,   el: document.getElementById('fs_timer_ce'),   box: document.getElementById('fs_chart_ce') },
-                { obj: fsPe,   el: document.getElementById('fs_timer_pe'),   box: document.getElementById('fs_chart_pe') }
-            ].forEach(i => {
-                if (i.obj.lastPrice !== null) {
-                    const y = i.obj.candleSeries.priceToCoordinate(i.obj.lastPrice);
-                    const h = i.box.clientHeight || 220;
-                    if (y !== null && y >= 0 && y <= h) {
-                        i.el.innerText = txt;
-                        i.el.style.top = Math.min(h - 22, Math.max(24, y + 11)) + 'px';
-                        i.el.style.display = 'block';
-                    }
-                }
-            });
+            [{ obj: fsSpot, el: document.getElementById('fs_timer_spot'), box: document.getElementById('fs_chart_spot') }, { obj: fsCe, el: document.getElementById('fs_timer_ce'), box: document.getElementById('fs_chart_ce') }, { obj: fsPe, el: document.getElementById('fs_timer_pe'), box: document.getElementById('fs_chart_pe') }].forEach(i => { if (i.obj.lastPrice !== null) { const y = i.obj.candleSeries.priceToCoordinate(i.obj.lastPrice), h = i.box.clientHeight || 220; if (y !== null && y >= 0 && y <= h) { i.el.innerText = txt; i.el.style.top = Math.min(h - 22, Math.max(24, y + 11)) + 'px'; i.el.style.display = 'block'; } } });
         }
         setInterval(updateTimerPositionsOnly, 1000);
-
         fsSpot.chart.timeScale().subscribeVisibleLogicalRangeChange(scheduleSmoothOverlay);
         fsCe.chart.timeScale().subscribeVisibleLogicalRangeChange(scheduleSmoothOverlay);
         fsPe.chart.timeScale().subscribeVisibleLogicalRangeChange(scheduleSmoothOverlay);
-
-        function toggleReplayMode() {
-            isReplayMode = !isReplayMode;
-            const btn = document.getElementById('btnReplayToggle');
-            const ctrls = document.getElementById('replayControls');
-            const hint = document.getElementById('replayHint');
-            if (isReplayMode) {
-                if (!fullPayload || !fullPayload.candles || !fullPayload.candles.length) { isReplayMode = false; return; }
-                btn.classList.add('active'); btn.innerText = '✖ Exit Replay';
-                ctrls.style.display = 'flex'; hint.style.display = 'none';
-                const total = fullPayload.candles.length;
-                const slider = document.getElementById('replaySlider');
-                slider.min = Math.max(1, total - 80); slider.max = total;
-                replayIndex = parseInt(slider.min, 10); slider.value = replayIndex;
-                applyReplayFrame();
-            } else {
-                stopReplayPlay();
-                btn.classList.remove('active'); btn.innerText = '⏪ Replay OI';
-                ctrls.style.display = 'none'; hint.style.display = 'inline';
-                lastRenderKey = "";
-                loadFullScreenData(true, 'ALL');
-            }
-        }
-
-        function stopReplayPlay() {
-            isReplayPlaying = false;
-            if (replayTimer) { clearInterval(replayTimer); replayTimer = null; }
-            document.getElementById('btnReplayPlay').innerText = '▶ Play';
-        }
-
-        function toggleReplayPlay() {
-            if (!isReplayMode) return;
-            if (isReplayPlaying) { stopReplayPlay(); return; }
-            isReplayPlaying = true;
-            document.getElementById('btnReplayPlay').innerText = '⏸ Pause';
-            const speed = parseInt(document.getElementById('replaySpeed').value, 10) || 500;
-            replayTimer = setInterval(() => {
-                if (replayIndex < fullPayload.candles.length) {
-                    replayIndex++;
-                    document.getElementById('replaySlider').value = replayIndex;
-                    applyReplayFrame();
-                } else { stopReplayPlay(); }
-            }, speed);
-        }
-
-        function stepReplay(delta) {
-            if (!isReplayMode || !fullPayload) return;
-            stopReplayPlay();
-            replayIndex = Math.max(1, Math.min(fullPayload.candles.length, replayIndex + delta));
-            document.getElementById('replaySlider').value = replayIndex;
-            applyReplayFrame();
-        }
-
-        function onReplayScrub(val) {
-            if (!isReplayMode) return;
-            replayIndex = parseInt(val, 10);
-            applyReplayFrame();
-        }
-
-        function applyReplayFrame() {
-            const d = fullPayload;
-            const sC = d.candles.slice(0, replayIndex);
-            const sE = d.spot_ema9.slice(0, replayIndex);
-            const curT = sC[sC.length - 1].time;
-            document.getElementById('replayTimeLbl').innerText = formatIst(curT);
-            renderChart(fsSpot, sC, sE, d.day_segments.spot, sLines, 0);
-            renderChart(fsCe, (d.ce_candles || []).filter(c => c.time <= curT), (d.ce_ema9 || []).filter(e => e.time <= curT), d.day_segments.ce, cLines, d.levels.ce.target);
-            renderChart(fsPe, (d.pe_candles || []).filter(c => c.time <= curT), (d.pe_ema9 || []).filter(e => e.time <= curT), d.day_segments.pe, pLines, d.levels.pe.target);
-            scheduleSmoothOverlay();
-        }
-
+        function toggleReplayMode() { isReplayMode = !isReplayMode; const b = document.getElementById('btnReplayToggle'), c = document.getElementById('replayControls'), h = document.getElementById('replayHint'); if (isReplayMode) { if (!fullPayload || !fullPayload.candles || !fullPayload.candles.length) { isReplayMode = false; return; } b.classList.add('active'); b.innerText = '✖ Exit Replay'; c.style.display = 'flex'; h.style.display = 'none'; const tot = fullPayload.candles.length, sl = document.getElementById('replaySlider'); sl.min = Math.max(1, tot - 80); sl.max = tot; replayIndex = parseInt(sl.min, 10); sl.value = replayIndex; applyReplayFrame(); } else { stopReplayPlay(); b.classList.remove('active'); b.innerText = '⏪ Replay OI'; c.style.display = 'none'; h.style.display = 'inline'; lastRenderKey = ""; loadFullScreenData(true, 'ALL'); } }
+        function stopReplayPlay() { isReplayPlaying = false; if (replayTimer) { clearInterval(replayTimer); replayTimer = null; } document.getElementById('btnReplayPlay').innerText = '▶ Play'; }
+        function toggleReplayPlay() { if (!isReplayMode) return; if (isReplayPlaying) { stopReplayPlay(); return; } isReplayPlaying = true; document.getElementById('btnReplayPlay').innerText = '⏸ Pause'; replayTimer = setInterval(() => { if (replayIndex < fullPayload.candles.length) { replayIndex++; document.getElementById('replaySlider').value = replayIndex; applyReplayFrame(); } else stopReplayPlay(); }, parseInt(document.getElementById('replaySpeed').value, 10) || 500); }
+        function stepReplay(d) { if (!isReplayMode || !fullPayload) return; stopReplayPlay(); replayIndex = Math.max(1, Math.min(fullPayload.candles.length, replayIndex + d)); document.getElementById('replaySlider').value = replayIndex; applyReplayFrame(); }
+        function onReplayScrub(v) { if (!isReplayMode) return; replayIndex = parseInt(v, 10); applyReplayFrame(); }
+        function applyReplayFrame() { const d = fullPayload, sC = d.candles.slice(0, replayIndex), sE = d.spot_ema9.slice(0, replayIndex), curT = sC[sC.length - 1].time; document.getElementById('replayTimeLbl').innerText = formatIst(curT); renderChart(fsSpot, sC, sE, d.day_segments.spot, sLines, 0); renderChart(fsCe, (d.ce_candles || []).filter(c => c.time <= curT), (d.ce_ema9 || []).filter(e => e.time <= curT), d.day_segments.ce, cLines, d.levels.ce.target); renderChart(fsPe, (d.pe_candles || []).filter(c => c.time <= curT), (d.pe_ema9 || []).filter(e => e.time <= curT), d.day_segments.pe, pLines, d.levels.pe.target); scheduleSmoothOverlay(); }
         async function loadFullScreenData(fit = false, fitTarget = 'ALL') {
             try {
                 const tf = document.getElementById('fsTfSelect').value;
-                const res = await fetch(`/api/market_data?tf=${tf}&selected_ce_strike=${selectedCE}&selected_pe_strike=${selectedPE}`);
-                const d = await res.json();
-                fullPayload = d;
-                renderFsOptionChainTable(d);
-                if (isReplayMode) return;
-
+                const d = await (await fetch(`/api/market_data?tf=${tf}&selected_ce_strike=${selectedCE}&selected_pe_strike=${selectedPE}`)).json();
+                fullPayload = d; renderFsOptionChainTable(d); if (isReplayMode) return;
                 document.getElementById('fsSpotBadge').innerText = `NIFTY 50: ₹${d.spot.toFixed(2)}`;
                 document.getElementById('fsPcrBadge').innerText = `PCR: ${d.oi_summary.pcr} | ${d.oi_summary.signal}`;
                 document.getElementById('fs_lbl_ce').innerText = `CALL: ${d.active_ce} CE • ${d.levels.ce.status}`;
                 document.getElementById('fs_lbl_pe').innerText = `PUT: ${d.active_pe} PE • ${d.levels.pe.status}`;
-
-                const lastSpotC = d.candles && d.candles.length ? d.candles[d.candles.length - 1] : null;
-                const newKey = `${tf}_${d.active_ce}_${d.active_pe}_${lastSpotC ? lastSpotC.time : 0}_${lastSpotC ? lastSpotC.close : 0}_${d.candles ? d.candles.length : 0}`;
-                if (fit || newKey !== lastRenderKey) {
-                    lastRenderKey = newKey;
-                    renderChart(fsSpot, d.candles, d.spot_ema9, d.day_segments.spot, sLines, 0);
-                    renderChart(fsCe, d.ce_candles, d.ce_ema9, d.day_segments.ce, cLines, d.levels.ce.target);
-                    renderChart(fsPe, d.pe_candles, d.pe_ema9, d.day_segments.pe, pLines, d.levels.pe.target);
-                }
-
-                if (fit) {
-                    if (fitTarget === 'ALL') {
-                        const tot = d.candles ? d.candles.length : 0;
-                        if (tot > 85) fsSpot.chart.timeScale().setVisibleLogicalRange({ from: tot - 85, to: tot + 6 });
-                        else fsSpot.chart.timeScale().fitContent();
-                    }
-                    if (fitTarget === 'ALL' || fitTarget === 'CE') fsCe.chart.timeScale().fitContent();
-                    if (fitTarget === 'ALL' || fitTarget === 'PE') fsPe.chart.timeScale().fitContent();
-                }
+                const lsc = d.candles && d.candles.length ? d.candles[d.candles.length - 1] : null;
+                const nk = `${tf}_${d.active_ce}_${d.active_pe}_${lsc ? lsc.time : 0}_${lsc ? lsc.close : 0}_${d.candles ? d.candles.length : 0}`;
+                if (fit || nk !== lastRenderKey) { lastRenderKey = nk; renderChart(fsSpot, d.candles, d.spot_ema9, d.day_segments.spot, sLines, 0); renderChart(fsCe, d.ce_candles, d.ce_ema9, d.day_segments.ce, cLines, d.levels.ce.target); renderChart(fsPe, d.pe_candles, d.pe_ema9, d.day_segments.pe, pLines, d.levels.pe.target); }
+                if (fit) { if (fitTarget === 'ALL') { const t = d.candles ? d.candles.length : 0; t > 85 ? fsSpot.chart.timeScale().setVisibleLogicalRange({ from: t - 85, to: t + 6 }) : fsSpot.chart.timeScale().fitContent(); } if (fitTarget === 'ALL' || fitTarget === 'CE') fsCe.chart.timeScale().fitContent(); if (fitTarget === 'ALL' || fitTarget === 'PE') fsPe.chart.timeScale().fitContent(); }
                 scheduleSmoothOverlay();
             } catch (e) {}
         }
-
-        loadFullScreenData(true, 'ALL');
-        setInterval(() => loadFullScreenData(false, 'ALL'), 3000);
+        loadFullScreenData(true, 'ALL'); setInterval(() => loadFullScreenData(false, 'ALL'), 3000);
     </script>
 </body>
 </html>
 """
 
-# ==================== 11. PAGE 4: ZONE + RETEST/CLOSE 30-DAY BACKTEST PAGE ====================
+# ==================== 11. PAGE 4: /backtest (30-DAY BACKTEST) ====================
 BACKTEST_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
@@ -2286,7 +1280,6 @@ BACKTEST_HTML = r"""<!DOCTYPE html>
         table { width: 100%; border-collapse: collapse; background: #ffffff; border-radius: 8px; overflow: hidden; border: 1.5px solid #cbd5e1; font-size: 13.5px; }
         th { background: #e2e8f0; color: #1e293b; padding: 10px 8px; text-align: center; font-weight: 900; }
         td { padding: 9px 8px; border-bottom: 1px solid #e2e8f0; text-align: center; font-weight: 700; }
-        tr:hover { background: #f1f5f9; }
         .badge-up { background: #dcfce7; color: #15803d; padding: 3px 8px; border-radius: 4px; font-weight: 900; }
         .badge-dn { background: #fee2e2; color: #b91c1c; padding: 3px 8px; border-radius: 4px; font-weight: 900; }
     </style>
@@ -2294,94 +1287,143 @@ BACKTEST_HTML = r"""<!DOCTYPE html>
 <body>
     <div class="top-bar">
         <div>
-            <h2 style="color:#0369a1; font-size:18px;">📅 HARI 47-70 STRATEGY — 30-DAY ZONE + RETEST/CLOSE BACKTEST (09:15 TO 15:25 IST)</h2>
-            <p style="font-size:12.5px; color:#475569; margin-top:2px;">Green Zone Uptrend: Entry 70, SL 47, Target +77 (e.g. 25270 → 25347) | Red Zone Downtrend: Entry 47, SL 70, Target -77 (e.g. 25247 → 25170)</p>
+            <h2 style="color:#0369a1; font-size:18px;">📅 HARI 47-70 STRATEGY — 30-DAY ZONE + RETEST/CLOSE BACKTEST</h2>
+            <p style="font-size:12.5px; color:#475569; margin-top:2px;">Green Zone Uptrend: Entry 70, SL 47, Target +77 | Red Zone Downtrend: Entry 47, SL 70, Target -77</p>
         </div>
         <div style="display:flex; gap:8px;">
-            <a href="/replay" class="btn-back" style="background:#0369a1;">🎬 Full-Screen Replay</a>
+            <a href="/scanner" class="btn-back" style="background:#ef4444;">🔥 Trade Desk</a>
+            <a href="/replay" class="btn-back" style="background:#0369a1;">🎬 Replay</a>
             <a href="/oi" class="btn-back" style="background:#16a34a;">📊 OI Radar</a>
-            <a href="/" class="btn-back">⬅️ Back to 3-Charts Terminal</a>
+            <a href="/" class="btn-back">⬅️ Terminal</a>
         </div>
     </div>
-
-    <div class="stats-grid" id="summaryGrid">
+    <div class="stats-grid">
         <div class="stat-card"><div class="stat-lbl">TOTAL DAYS</div><div class="stat-val" id="sDays">--</div></div>
         <div class="stat-card"><div class="stat-lbl">TOTAL TRADES (WIN %)</div><div class="stat-val" id="sTrades">--</div></div>
         <div class="stat-card"><div class="stat-lbl">TARGET HIT ✅</div><div class="stat-val" style="color:#16a34a;" id="sHits">--</div></div>
         <div class="stat-card"><div class="stat-lbl">SL HIT ❌</div><div class="stat-val" style="color:#dc2626;" id="sSls">--</div></div>
         <div class="stat-card"><div class="stat-lbl">NET POINTS</div><div class="stat-val" style="color:#0284c7;" id="sPts">--</div></div>
     </div>
-
-    <table>
-        <thead>
-            <tr>
-                <th>DATE</th>
-                <th>OPEN / CLOSE</th>
-                <th>TREND ZONE</th>
-                <th>TRIGGER</th>
-                <th>ENTRY TIME</th>
-                <th>ENTRY</th>
-                <th>SL</th>
-                <th>TARGET</th>
-                <th>EXIT TIME</th>
-                <th>RESULT</th>
-                <th>POINTS</th>
-            </tr>
-        </thead>
-        <tbody id="btBody"><tr><td colspan="11">Calculating 30-day Green/Red Zone + Retest backtest...</td></tr></tbody>
-    </table>
-
+    <table><thead><tr><th>DATE</th><th>OPEN / CLOSE</th><th>TREND ZONE</th><th>TRIGGER</th><th>ENTRY TIME</th><th>ENTRY</th><th>SL</th><th>TARGET</th><th>EXIT TIME</th><th>RESULT</th><th>POINTS</th></tr></thead><tbody id="btBody"><tr><td colspan="11">Calculating...</td></tr></tbody></table>
     <script>
         async function loadBacktest() {
             try {
-                let res = await fetch('/api/backtest_data');
-                let d = await res.json();
+                let d = await (await fetch('/api/backtest_data')).json();
                 document.getElementById('sDays').innerText = d.summary.total_days;
                 document.getElementById('sTrades').innerText = `${d.summary.total_trades} (${d.summary.win_rate}%)`;
                 document.getElementById('sHits').innerText = d.summary.hits;
                 document.getElementById('sSls').innerText = d.summary.sls;
                 document.getElementById('sPts').innerText = (d.summary.net_pts >= 0 ? '+' : '') + d.summary.net_pts + ' pts';
-
-                if (!d.days || d.days.length === 0) {
-                    document.getElementById('btBody').innerHTML = '<tr><td colspan="11" style="color:#dc2626;">ડેટા લોડ થઈ શક્યો નથી, પેજ રિફ્રેશ કરો.</td></tr>';
-                    return;
-                }
-
                 let rows = '';
-                d.days.forEach(day => {
-                    if (!day.trades || day.trades.length === 0) {
-                        rows += `<tr>
-                            <td><b>${day.date}</b></td>
-                            <td>${day.day_open} → ${day.day_close}</td>
-                            <td colspan="8" style="color:#94a3b8;">આ દિવસે Zone + 47-70 Retest/Breakout બન્યો નથી</td>
-                            <td>0.0</td>
-                        </tr>`;
-                    } else {
-                        day.trades.forEach(t => {
-                            const sideBadge = t.side.includes('UPTREND') ? `<span class="badge-up">${t.side}</span>` : `<span class="badge-dn">${t.side}</span>`;
-                            const ptCol = t.pts >= 0 ? '#16a34a' : '#dc2626';
-                            rows += `<tr>
-                                <td><b>${day.date}</b></td>
-                                <td>${day.day_open} → ${day.day_close}</td>
-                                <td>${sideBadge}</td>
-                                <td style="color:#475569; font-size:12px;">${t.trigger || 'Breakout'}</td>
-                                <td>${t.entry_time}</td>
-                                <td style="color:#0369a1;"><b>${t.entry}</b></td>
-                                <td style="color:#dc2626;">${t.sl}</td>
-                                <td style="color:#16a34a;">${t.target}</td>
-                                <td>${t.exit_time}</td>
-                                <td><b>${t.result}</b></td>
-                                <td style="color:${ptCol}; font-weight:900;">${t.pts >= 0 ? '+' : ''}${t.pts}</td>
-                            </tr>`;
-                        });
-                    }
+                (d.days || []).forEach(day => {
+                    if (!day.trades || !day.trades.length) rows += `<tr><td><b>${day.date}</b></td><td>${day.day_open} → ${day.day_close}</td><td colspan="8" style="color:#94a3b8;">આ દિવસે Zone + 47-70 Retest/Breakout બન્યો નથી</td><td>0.0</td></tr>`;
+                    else day.trades.forEach(t => { rows += `<tr><td><b>${day.date}</b></td><td>${day.day_open} → ${day.day_close}</td><td><span class="${t.side.includes('UPTREND') ? 'badge-up' : 'badge-dn'}">${t.side}</span></td><td>${t.trigger || 'Breakout'}</td><td>${t.entry_time}</td><td style="color:#0369a1;"><b>${t.entry}</b></td><td style="color:#dc2626;">${t.sl}</td><td style="color:#16a34a;">${t.target}</td><td>${t.exit_time}</td><td><b>${t.result}</b></td><td style="color:${t.pts >= 0 ? '#16a34a' : '#dc2626'};font-weight:900;">${t.pts >= 0 ? '+' : ''}${t.pts}</td></tr>`; });
                 });
                 document.getElementById('btBody').innerHTML = rows;
-            } catch (e) {
-                document.getElementById('btBody').innerHTML = '<tr><td colspan="11" style="color:#dc2626;">કનેક્શન એરર, પેજ રિફ્રેશ કરો.</td></tr>';
-            }
+            } catch (e) {}
         }
         loadBacktest();
+    </script>
+</body>
+</html>
+"""
+
+# ==================== 12. PAGE 5: /scanner (FULL-SCREEN FIRE 47-70 TRADE DESK) ====================
+SCANNER_HTML = r"""<!DOCTYPE html>
+<html lang="gu">
+<head>
+    <title>Hari 47-70 Trade Desk (Sync + Pre-Alert + Golden Time + Running Trades)</title>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+        body { background: #f1f5f9; color: #0f172a; padding: 8px; height: 100vh; overflow-y: auto; }
+        .top-bar { display: flex; justify-content: space-between; align-items: center; background: #ffffff; padding: 10px 16px; border-radius: 8px; border: 1.5px solid #cbd5e1; margin-bottom: 10px; }
+        .btn { background: #0284c7; color: #fff; text-decoration: none; padding: 6px 12px; border-radius: 6px; font-weight: 800; font-size: 12px; border: none; cursor: pointer; }
+        .btn-gt-on { background: #16a34a; }
+        .btn-gt-off { background: #64748b; }
+        .pre-alert-banner { background: #fef3c7; border: 2px solid #f59e0b; border-radius: 8px; padding: 10px 14px; margin-bottom: 10px; font-size: 13.5px; font-weight: 900; color: #92400e; display: none; }
+        .grid-top { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 10px; }
+        .stat-card { background: #fff; border: 1.5px solid #cbd5e1; border-radius: 8px; padding: 10px; text-align: center; }
+        .stat-lbl { font-size: 11px; color: #64748b; font-weight: 800; }
+        .stat-val { font-size: 18px; font-weight: 900; margin-top: 3px; }
+        .main-cols { display: grid; grid-template-columns: 1.35fr 1fr; gap: 10px; }
+        .card { background: #fff; border: 1.5px solid #cbd5e1; border-radius: 8px; padding: 12px; }
+        .card-hdr { font-size: 13px; font-weight: 900; color: #0369a1; border-bottom: 1.5px solid #e2e8f0; padding-bottom: 6px; margin-bottom: 8px; display: flex; justify-content: space-between; }
+        table { width: 100%; border-collapse: collapse; font-size: 12px; text-align: center; }
+        th { background: #e2e8f0; padding: 7px 4px; font-weight: 900; color: #1e293b; }
+        td { padding: 7px 4px; border-bottom: 1px solid #e2e8f0; font-weight: 700; }
+        .pill-sync { background: #dcfce7; color: #15803d; padding: 2px 7px; border-radius: 4px; font-weight: 900; }
+        .pill-wait { background: #fef3c7; color: #b45309; padding: 2px 7px; border-radius: 4px; font-weight: 900; }
+        .pill-nosync { background: #fee2e2; color: #b91c1c; padding: 2px 7px; border-radius: 4px; font-weight: 900; }
+        .run-card { background: #ecfdf5; border: 1.5px solid #10b981; border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; }
+        .hit-row-ok { color: #15803d; font-weight: 900; }
+        .hit-row-sl { color: #dc2626; font-weight: 900; }
+    </style>
+</head>
+<body>
+    <div class="top-bar">
+        <div>
+            <h2 style="font-size:17px; color:#0369a1;">🔥 HARI 47-70 — LIVE TRADE DESK (SYNC + PRE-ALERT + OI + RUNNING TRADES)</h2>
+            <p style="font-size:11.5px; color:#475569;" id="deskClock">IST: --:--:-- | Golden Windows: 09:45–11:30 & 12:30–13:15</p>
+        </div>
+        <div style="display:flex; gap:6px;">
+            <button id="btnGolden" class="btn btn-gt-on" onclick="toggleGolden()">⏰ Golden Filter: ON</button>
+            <button class="btn" style="background:#ef4444;" onclick="resetAllTrades()">🔓 Clear Running</button>
+            <a href="/" class="btn">⬅️ 3-Charts</a>
+            <a href="/replay" class="btn" style="background:#0369a1;">🎬 Replay</a>
+            <a href="/oi" class="btn" style="background:#16a34a;">📊 OI Radar</a>
+            <a href="/backtest" class="btn" style="background:#f59e0b;">📅 Backtest</a>
+        </div>
+    </div>
+    <div class="pre-alert-banner" id="preAlertBox"></div>
+    <div class="grid-top">
+        <div class="stat-card"><div class="stat-lbl">NIFTY 50 SPOT</div><div class="stat-val" style="color:#0284c7;" id="dSpot">--</div></div>
+        <div class="stat-card"><div class="stat-lbl">SPOT 47 / 70 & STATUS</div><div class="stat-val" style="color:#b45309; font-size:14px;" id="dSpotStatus">--</div></div>
+        <div class="stat-card"><div class="stat-lbl">LIVE PCR & OI BIAS</div><div class="stat-val" id="dPcr">--</div></div>
+        <div class="stat-card"><div class="stat-lbl">RUNNING / HIT TRADES</div><div class="stat-val" style="color:#16a34a;" id="dCounts">0 / 0</div></div>
+    </div>
+    <div class="main-cols">
+        <div class="card">
+            <div class="card-hdr"><span>🎯 ACTIVE 70→147 / 170→247 / 270→347 STRIKES (CE & PE)</span><span style="font-size:11px; color:#64748b;">Sync = Spot + Strike બંને કન્ફર્મ</span></div>
+            <table><thead><tr><th>STRIKE</th><th>LTP</th><th>SL (47)</th><th>BUY (70)</th><th>TARGET</th><th>SLAB</th><th>OI / CHG</th><th>SYNC STATUS</th></tr></thead><tbody id="slabBody"><tr><td colspan="8">Loading active strikes...</td></tr></tbody></table>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:10px;">
+            <div class="card">
+                <div class="card-hdr"><span>🔒 RUNNING (ચાલુ) TRADES</span><span style="font-size:11px; color:#047857;">Live P&L Tracked</span></div>
+                <div id="runningBox"><div style="color:#64748b; font-size:12.5px;">અત્યારે કોઈ ચાલુ ટ્રેડ નથી.</div></div>
+            </div>
+            <div class="card">
+                <div class="card-hdr"><span>🏆 TODAY TARGET HIT / SL HISTORY</span><span id="hitBadge" style="color:#15803d; font-size:11px;">0 Trades</span></div>
+                <table><thead><tr><th>TIME</th><th>STRIKE</th><th>SLAB</th><th>ENTRY→EXIT</th><th>PTS</th><th>RESULT</th></tr></thead><tbody id="hitBody"><tr><td colspan="6" style="color:#94a3b8;">હજુ સુધી કોઈ ટાર્ગેટ/SL હિટ થયો નથી.</td></tr></tbody></table>
+            </div>
+        </div>
+    </div>
+    <script>
+        async function toggleGolden() { await fetch('/api/toggle_golden_time', { method: 'POST' }); loadDesk(); }
+        async function resetAllTrades() { await fetch('/api/reset_lock', { method: 'POST' }); loadDesk(); }
+        async function loadDesk() {
+            try {
+                const d = await (await fetch('/api/market_data?tf=5m')).json();
+                const gt = d.golden_time || {}, gBtn = document.getElementById('btnGolden');
+                gBtn.innerText = `⏰ Golden Filter: ${gt.enabled ? 'ON' : 'OFF'}`;
+                gBtn.className = `btn ${gt.enabled ? 'btn-gt-on' : 'btn-gt-off'}`;
+                document.getElementById('deskClock').innerText = `IST: ${gt.ist_clock || '--'} | Window: ${gt.is_active_now ? '🟢 GOLDEN TIME ACTIVE' : '🟡 OUTSIDE GOLDEN WINDOW'}`;
+                document.getElementById('dSpot').innerText = `₹${d.spot.toFixed(2)}`;
+                document.getElementById('dSpotStatus').innerText = `${d.levels.spot_47} / ${d.levels.spot_70} • ${d.levels.spot_status}`;
+                document.getElementById('dPcr').innerText = `${d.oi_summary.pcr} • ${d.oi_summary.signal.split(' ')[0]}`;
+                document.getElementById('dPcr').style.color = d.oi_summary.bias_color;
+                document.getElementById('dCounts').innerText = `${(d.running_trades || []).length} / ${(d.hit_history || []).length}`;
+                const preBox = document.getElementById('preAlertBox');
+                if (d.pre_alerts && d.pre_alerts.length) { preBox.style.display = 'block'; preBox.innerHTML = d.pre_alerts.map(p => `<div>${p.msg} (LTP: ₹${p.ltp})</div>`).join(''); } else preBox.style.display = 'none';
+                document.getElementById('slabBody').innerHTML = (d.slab_strikes || []).map(r => `<tr><td style="color:${r.side === 'CE' ? '#047857' : '#be123c'};font-weight:900;">${r.strike} ${r.side}</td><td><b>₹${r.ltp}</b></td><td style="color:#dc2626;">${r.lvl_47}</td><td style="color:#15803d;">${r.lvl_70}</td><td style="color:#0284c7;"><b>${r.target}</b></td><td>${r.slab}</td><td style="font-size:11px;color:#475569;">${r.oi_str} (${r.oi_chg_str})</td><td><span class="${r.sync_ok ? 'pill-sync' : (r.above_70 ? 'pill-nosync' : 'pill-wait')}">${r.sync_label}</span></td></tr>`).join('') || '<tr><td colspan="8">47–350 રેન્જમાં કોઈ સ્ટ્રાઈક નથી.</td></tr>';
+                const rBox = document.getElementById('runningBox');
+                rBox.innerHTML = (d.running_trades && d.running_trades.length) ? d.running_trades.map(t => `<div class="run-card"><div><div style="font-weight:900;font-size:13.5px;">${t.strike} ${t.side} <span style="color:#0369a1;">(${t.slab})</span></div><div style="font-size:11.5px;color:#475569;">Entry: ₹${t.entry} | SL: ${t.sl} | TGT: ${t.target} | Time: ${t.time}</div></div><div style="text-align:right;"><div style="font-size:15px;font-weight:900;color:${t.pnl >= 0 ? '#15803d' : '#dc2626'};">${t.pnl >= 0 ? '+' : ''}${t.pnl} pts</div><div style="font-size:11px;font-weight:800;">LTP: ₹${t.ltp} (બાકી: ${t.rem_pts})</div></div></div>`).join('') : '<div style="color:#64748b; font-size:12.5px;">અત્યારે કોઈ ચાલુ (Running) ટ્રેડ નથી.</div>';
+                const hits = d.hit_history || []; document.getElementById('hitBadge').innerText = `${hits.length} Trades`;
+                if (hits.length) document.getElementById('hitBody').innerHTML = hits.map(h => `<tr><td>${h.time}</td><td><b>${h.strike}</b></td><td>${h.slab}</td><td>${h.entry}→${h.exit}</td><td class="${h.result.includes('HIT ✅') ? 'hit-row-ok' : 'hit-row-sl'}">${h.pts >= 0 ? '+' : ''}${h.pts}</td><td class="${h.result.includes('HIT ✅') ? 'hit-row-ok' : 'hit-row-sl'}">${h.result}</td></tr>`).join('');
+            } catch (e) {}
+        }
+        loadDesk(); setInterval(loadDesk, 3000);
     </script>
 </body>
 </html>
@@ -2402,3 +1444,7 @@ def page_replay():
 @app.get("/backtest", response_class=HTMLResponse)
 def page_backtest():
     return HTMLResponse(content=BACKTEST_HTML, headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
+
+@app.get("/scanner", response_class=HTMLResponse)
+def page_scanner():
+    return HTMLResponse(content=SCANNER_HTML, headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
