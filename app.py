@@ -1649,7 +1649,7 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
 </html>
 """
 
-# ==================== 10. PAGE 3: FULL-SCREEN INDEX + CE/PE + SMOOTH 60FPS REPLAY + OPTION CHAIN TOGGLE ====================
+# ==================== 10. PAGE 3: FULL-SCREEN INDEX + CE/PE + SMOOTH 60FPS REPLAY + OI % + SUP/RES LINES ====================
 REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
@@ -1755,7 +1755,7 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
             top: 0;
             right: 68px;
             bottom: 24px;
-            width: 240px;
+            width: 280px;
             pointer-events: none;
             z-index: 6;
             overflow: hidden;
@@ -1768,11 +1768,35 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
             flex-direction: column;
             align-items: flex-end;
             transform: translateY(-50%);
-            gap: 1.5px;
+            gap: 2px;
         }
-        /* No transition so bars stay tightly locked to price levels during scroll/zoom */
-        .oi-bar-ce { height: 8px; background: rgba(239, 68, 68, 0.78); border-radius: 2px 0 0 2px; }
-        .oi-bar-pe { height: 8px; background: rgba(16, 185, 129, 0.78); border-radius: 2px 0 0 2px; }
+        .oi-bar-row {
+            display: flex;
+            align-items: center;
+            justify-content: flex-end;
+            width: 100%;
+            gap: 4px;
+        }
+        .oi-pct-ce {
+            font-size: 9.5px;
+            font-weight: 900;
+            color: #b91c1c;
+            background: rgba(255, 255, 255, 0.90);
+            padding: 0 3px;
+            border-radius: 2px;
+            white-space: nowrap;
+        }
+        .oi-pct-pe {
+            font-size: 9.5px;
+            font-weight: 900;
+            color: #047857;
+            background: rgba(255, 255, 255, 0.90);
+            padding: 0 3px;
+            border-radius: 2px;
+            white-space: nowrap;
+        }
+        .oi-bar-ce { height: 9px; background: rgba(239, 68, 68, 0.82); border-radius: 2px 0 0 2px; }
+        .oi-bar-pe { height: 9px; background: rgba(16, 185, 129, 0.82); border-radius: 2px 0 0 2px; }
 
         .price-timer-tag {
             position: absolute;
@@ -1831,7 +1855,7 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
     <div class="fs-workspace">
         <div class="full-charts-grid">
             <div class="spot-full">
-                <div class="chart-lbl" style="color:#0369a1;">NIFTY 50 SPOT • 47/70 LEVELS + LIVE OI BARS (Red=Call | Green=Put)</div>
+                <div class="chart-lbl" style="color:#0369a1;">NIFTY 50 SPOT • 47/70 + OI SUP/RES + CE%/PE% BARS</div>
                 <div id="fs_chart_spot" class="chart-box"></div>
                 <div id="fs_spot_oi_overlay"></div>
                 <div id="fs_timer_spot" class="price-timer-tag">--:--</div>
@@ -1909,6 +1933,7 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
         const fsPe = createFsChart('fs_chart_pe');
 
         let sLines = [], cLines = [], pLines = [];
+        let oiSupResLines = [];
         let fullPayload = null;
         let selectedCE = 0, selectedPE = 0;
         let isChainOpen = false;
@@ -1975,19 +2000,62 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
             });
 
             let maxOi = 1;
+            let maxCeOi = -1, resStrike = null;
+            let maxPeOi = -1, supStrike = null;
+
             dynChain.forEach(r => {
                 if (r.oi_ce > maxOi) maxOi = r.oi_ce;
                 if (r.oi_pe > maxOi) maxOi = r.oi_pe;
+                if (r.oi_ce > maxCeOi) { maxCeOi = r.oi_ce; resStrike = r.strike; }
+                if (r.oi_pe > maxPeOi) { maxPeOi = r.oi_pe; supStrike = r.strike; }
             });
+
+            // Draw Live OI Support (Green Dashed) & Resistance (Red Dashed) lines on Spot Chart
+            oiSupResLines.forEach(l => fsSpot.candleSeries.removePriceLine(l));
+            oiSupResLines.length = 0;
+
+            if (resStrike !== null) {
+                oiSupResLines.push(fsSpot.candleSeries.createPriceLine({
+                    price: resStrike,
+                    color: '#dc2626',
+                    lineWidth: 2,
+                    lineStyle: LightweightCharts.LineStyle.Dashed,
+                    axisLabelVisible: true,
+                    title: 'OI RES'
+                }));
+            }
+            if (supStrike !== null) {
+                oiSupResLines.push(fsSpot.candleSeries.createPriceLine({
+                    price: supStrike,
+                    color: '#16a34a',
+                    lineWidth: 2,
+                    lineStyle: LightweightCharts.LineStyle.Dashed,
+                    axisLabelVisible: true,
+                    title: 'OI SUP'
+                }));
+            }
 
             const maxH = document.getElementById('fs_chart_spot').clientHeight || 300;
             let html = '';
             dynChain.forEach(r => {
                 const y = fsSpot.candleSeries.priceToCoordinate(r.strike);
                 if (y !== null && y >= 10 && y <= maxH - 25) {
+                    const totalStrikeOi = r.oi_ce + r.oi_pe;
+                    const ceShare = totalStrikeOi > 0 ? Math.round((r.oi_ce / totalStrikeOi) * 100) : 0;
+                    const peShare = totalStrikeOi > 0 ? (100 - ceShare) : 0;
+
+                    const ceWidth = Math.round((r.oi_ce / maxOi) * 65);
+                    const peWidth = Math.round((r.oi_pe / maxOi) * 65);
+
                     html += `<div class="oi-bar-pair" style="top:${y}px;">
-                        <div class="oi-bar-ce" style="width:${Math.round((r.oi_ce / maxOi) * 100)}%;"></div>
-                        <div class="oi-bar-pe" style="width:${Math.round((r.oi_pe / maxOi) * 100)}%;"></div>
+                        <div class="oi-bar-row">
+                            <span class="oi-pct-ce">CE ${ceShare}%</span>
+                            <div class="oi-bar-ce" style="width:${ceWidth}%;"></div>
+                        </div>
+                        <div class="oi-bar-row">
+                            <span class="oi-pct-pe">PE ${peShare}%</span>
+                            <div class="oi-bar-pe" style="width:${peWidth}%;"></div>
+                        </div>
                     </div>`;
                 }
             });
