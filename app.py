@@ -482,12 +482,51 @@ def evaluate_47_70_engine(spot, spot_ema_val, atm_strike, chain):
     STRATEGY_STATE["pre_alerts"] = pre_alerts_now
     STRATEGY_STATE["slab_strikes"] = sorted(slab_strikes, key=lambda x: (not x["sync_ok"], not x["above_70"], abs(x["strike"] - atm_strike)))
 
+    def score_level_to_level(r, side):
+        ltp = r["ltp_ce"] if side == "CE" else r["ltp_pe"]
+        if ltp < 47.0 or ltp > 350.0:
+            return (0, -9999)
+        b = math.floor(ltp / 100.0) * 100
+        lvl_70 = b + 70.0
+        tgt_147 = b + 147.0
+        sync_ok = (spot_brk_70 and ltp > lvl_70) if side == "CE" else (spot_brk_47 and ltp > lvl_70)
+        # Priority 1: Spot + Strike SYNC & moving from 70 towards 147
+        if sync_ok and lvl_70 < ltp < tgt_147:
+            return (3, -abs(ltp - (lvl_70 + 15.0)))
+        # Priority 2: Strike already broke 70 and moving clean towards 147
+        if lvl_70 < ltp < tgt_147:
+            return (2, -abs(ltp - (lvl_70 + 15.0)))
+        # Priority 3: Inside 47-70 box (ready for breakout)
+        if (b + 47.0) <= ltp <= lvl_70:
+            return (1, -abs(ltp - lvl_70))
+        return (0, -abs(r["strike"] - atm_strike))
+
     valid_ce = [r for r in chain if 47.0 <= r["ltp_ce"] <= 350.0]
     valid_pe = [r for r in chain if 47.0 <= r["ltp_pe"] <= 350.0]
-    valid_ce.sort(key=lambda x: abs(x["strike"] - atm_strike))
-    valid_pe.sort(key=lambda x: abs(x["strike"] - atm_strike))
+    valid_ce.sort(key=lambda x: score_level_to_level(x, "CE"), reverse=True)
+    valid_pe.sort(key=lambda x: score_level_to_level(x, "PE"), reverse=True)
     best_ce = valid_ce[0] if valid_ce else next((r for r in chain if r["strike"] == atm_strike), chain[len(chain)//2])
     best_pe = valid_pe[0] if valid_pe else next((r for r in chain if r["strike"] == atm_strike), chain[len(chain)//2])
+
+    # Auto Telegram alert when a clean Level-to-Level strike locks in
+    if score_level_to_level(best_ce, "CE")[0] == 3:
+        bc_base = math.floor(best_ce["ltp_ce"] / 100.0) * 100
+        send_telegram_alert(
+            f"🎯 [LEVEL-TO-LEVEL CE PICK]\n"
+            f"STRIKE: {best_ce['strike']} CE | LTP: ₹{best_ce['ltp_ce']:.2f}\n"
+            f"SL: {int(bc_base+47)} | 70: {int(bc_base+70)} → Target: {int(bc_base+147)}\n"
+            f"👉 70 બ્રેક કરીને {int(bc_base+147)} તરફ ચાલી રહી છે.",
+            f"L2L_CE_{best_ce['strike']}_{int(bc_base+70)}"
+        )
+    if score_level_to_level(best_pe, "PE")[0] == 3:
+        bp_base = math.floor(best_pe["ltp_pe"] / 100.0) * 100
+        send_telegram_alert(
+            f"🎯 [LEVEL-TO-LEVEL PE PICK]\n"
+            f"STRIKE: {best_pe['strike']} PE | LTP: ₹{best_pe['ltp_pe']:.2f}\n"
+            f"SL: {int(bp_base+47)} | 70: {int(bp_base+70)} → Target: {int(bp_base+147)}\n"
+            f"👉 70 બ્રેક કરીને {int(bp_base+147)} તરફ ચાલી રહી છે.",
+            f"L2L_PE_{best_pe['strike']}_{int(bp_base+70)}"
+        )
 
     def build_info(strike, ltp, side):
         b = math.floor(ltp / 100.0) * 100
