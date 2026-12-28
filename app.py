@@ -110,6 +110,8 @@ STRATEGY_STATE = {
     "spot_last_alert_key": "",
     "ce_active_trade": None,
     "pe_active_trade": None,
+    "locked_ce_strike": 0,
+    "locked_pe_strike": 0,
     "running_trades": [],
     "pre_alerts": [],
     "slab_strikes": [],
@@ -133,7 +135,8 @@ def _send_telegram_sync(text_msg: str):
         url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
         payload = urllib.parse.urlencode({
             "chat_id": TELEGRAM_CHAT_ID,
-            "text": f"📊 HARI 47-70 TERMINAL\n{text_msg}"
+            "text": text_msg,
+            "parse_mode": "HTML"
         }).encode("utf-8")
         req = urllib.request.Request(url, data=payload, method="POST")
         with urllib.request.urlopen(req, timeout=8) as resp:
@@ -405,10 +408,10 @@ def evaluate_47_70_engine(spot, spot_ema_val, atm_strike, chain):
                 "target_70": int(lvl_70), "rem_pts": dist_to_70, "msg": pre_msg
             })
             send_telegram_alert(
-                f"⚡ [PRE-ALERT - તૈયાર રહો]\n"
-                f"STRIKE: {strike} {side} | LTP: ₹{ltp:.2f}\n"
-                f"70 લેવલ: {int(lvl_70)} (બાકી: {dist_to_70} pts)\n"
-                f"👉 સમજૂતી: {int(lvl_70)} ક્રોસ થવાની તૈયારીમાં છે, એલર્ટ રહો.",
+                f"<b>⚡ PRE-ALERT: {strike} {side}</b>\n\n"
+                f"<b>ENTRY  :  {int(lvl_70)}</b>\n"
+                f"<b>SL         :  {int(lvl_47)}</b>\n"
+                f"<b>TARGET :  {int(tgt_147)}</b>",
                 f"PRE_{side}_{strike}_{int(lvl_70)}"
             )
 
@@ -441,7 +444,9 @@ def evaluate_47_70_engine(spot, spot_ema_val, atm_strike, chain):
                     "pts": round(existing["target"] - existing["entry"], 1), "result": "TARGET HIT ✅"
                 })
                 send_telegram_alert(
-                    f"🏆 [TARGET HIT - {strike} {side}]\nEntry: {existing['entry']} → Target: {int(existing['target'])} HIT ✅\n👉 પ્રોફિટ બુક કરો!",
+                    f"<b>🏆 TARGET HIT: {strike} {side}</b>\n\n"
+                    f"<b>ENTRY  :  {int(existing['entry'])}</b>\n"
+                    f"<b>TARGET :  {int(existing['target'])} ✅</b>",
                     f"TGT_{side}_{strike}_{int(existing['target'])}", force_send=True
                 )
                 STRATEGY_STATE["running_trades"].remove(existing)
@@ -453,7 +458,9 @@ def evaluate_47_70_engine(spot, spot_ema_val, atm_strike, chain):
                     "pts": round(ltp - existing["entry"], 1), "result": "SL HIT ❌"
                 })
                 send_telegram_alert(
-                    f"❌ [SL HIT - {strike} {side}]\nEntry: {existing['entry']} | SL: {int(existing['sl'])} તૂટ્યું ❌\n👉 ટ્રેડમાંથી બહાર નીકળી જાઓ.",
+                    f"<b>❌ SL HIT: {strike} {side}</b>\n\n"
+                    f"<b>ENTRY  :  {int(existing['entry'])}</b>\n"
+                    f"<b>SL         :  {int(existing['sl'])} ❌</b>",
                     f"SL_{side}_{strike}_{int(existing['sl'])}", force_send=True
                 )
                 STRATEGY_STATE["running_trades"].remove(existing)
@@ -468,10 +475,10 @@ def evaluate_47_70_engine(spot, spot_ema_val, atm_strike, chain):
                         "time": get_current_ist_time().strftime("%H:%M")
                     })
                     send_telegram_alert(
-                        f"🔥 [SYNC ENTRY - {side}]\nINDEX: NIFTY 50 | Spot: {spot:.2f}\n"
-                        f"STRIKE: {strike} {side} | Price: ₹{ltp:.2f}\n"
-                        f"SL: {int(lvl_47)} | Target: {int(tgt_147)} ({slab_name})\n"
-                        f"👉 સમજૂતી: Spot અને {strike} {side} બંને એકસાથે બ્રેક થયા છે (SYNC 70).",
+                        f"<b>🔥 {strike} {side}</b>\n\n"
+                        f"<b>ENTRY  :  {int(lvl_70)}</b>\n"
+                        f"<b>SL         :  {int(lvl_47)}</b>\n"
+                        f"<b>TARGET :  {int(tgt_147)}</b>",
                         f"SYNC_{side}_{strike}_{int(lvl_70)}"
                     )
 
@@ -508,23 +515,34 @@ def evaluate_47_70_engine(spot, spot_ema_val, atm_strike, chain):
     best_ce = valid_ce[0] if valid_ce else next((r for r in chain if r["strike"] == atm_strike), chain[len(chain)//2])
     best_pe = valid_pe[0] if valid_pe else next((r for r in chain if r["strike"] == atm_strike), chain[len(chain)//2])
 
-    # Auto Telegram alert when a clean Level-to-Level strike locks in
-    if score_level_to_level(best_ce, "CE")[0] == 3:
+    # Day-lock: Keep the same Level-to-Level strike locked for the whole day
+    if STRATEGY_STATE.get("locked_ce_strike", 0) > 0:
+        found_ce = next((r for r in chain if r["strike"] == STRATEGY_STATE["locked_ce_strike"]), None)
+        if found_ce:
+            best_ce = found_ce
+    elif score_level_to_level(best_ce, "CE")[0] >= 2:
+        STRATEGY_STATE["locked_ce_strike"] = best_ce["strike"]
         bc_base = math.floor(best_ce["ltp_ce"] / 100.0) * 100
         send_telegram_alert(
-            f"🎯 [LEVEL-TO-LEVEL CE PICK]\n"
-            f"STRIKE: {best_ce['strike']} CE | LTP: ₹{best_ce['ltp_ce']:.2f}\n"
-            f"SL: {int(bc_base+47)} | 70: {int(bc_base+70)} → Target: {int(bc_base+147)}\n"
-            f"👉 70 બ્રેક કરીને {int(bc_base+147)} તરફ ચાલી રહી છે.",
+            f"<b>🔥 {best_ce['strike']} CE</b>\n\n"
+            f"<b>ENTRY  :  {int(bc_base+70)}</b>\n"
+            f"<b>SL         :  {int(bc_base+47)}</b>\n"
+            f"<b>TARGET :  {int(bc_base+147)}</b>",
             f"L2L_CE_{best_ce['strike']}_{int(bc_base+70)}"
         )
-    if score_level_to_level(best_pe, "PE")[0] == 3:
+
+    if STRATEGY_STATE.get("locked_pe_strike", 0) > 0:
+        found_pe = next((r for r in chain if r["strike"] == STRATEGY_STATE["locked_pe_strike"]), None)
+        if found_pe:
+            best_pe = found_pe
+    elif score_level_to_level(best_pe, "PE")[0] >= 2:
+        STRATEGY_STATE["locked_pe_strike"] = best_pe["strike"]
         bp_base = math.floor(best_pe["ltp_pe"] / 100.0) * 100
         send_telegram_alert(
-            f"🎯 [LEVEL-TO-LEVEL PE PICK]\n"
-            f"STRIKE: {best_pe['strike']} PE | LTP: ₹{best_pe['ltp_pe']:.2f}\n"
-            f"SL: {int(bp_base+47)} | 70: {int(bp_base+70)} → Target: {int(bp_base+147)}\n"
-            f"👉 70 બ્રેક કરીને {int(bp_base+147)} તરફ ચાલી રહી છે.",
+            f"<b>🔥 {best_pe['strike']} PE</b>\n\n"
+            f"<b>ENTRY  :  {int(bp_base+70)}</b>\n"
+            f"<b>SL         :  {int(bp_base+47)}</b>\n"
+            f"<b>TARGET :  {int(bp_base+147)}</b>",
             f"L2L_PE_{best_pe['strike']}_{int(bp_base+70)}"
         )
 
@@ -926,6 +944,8 @@ def _background_market_scanner():
                 STRATEGY_STATE["running_trades"] = []
                 STRATEGY_STATE["pre_alerts"] = []
                 STRATEGY_STATE["spot_last_alert_key"] = ""
+                STRATEGY_STATE["locked_ce_strike"] = 0
+                STRATEGY_STATE["locked_pe_strike"] = 0
             if ist_now.weekday() < 5 and (9 * 60 + 15) <= (ist_now.hour * 60 + ist_now.minute) <= (15 * 60 + 30):
                 get_market_data()
         except Exception as e:
@@ -940,15 +960,17 @@ def start_background_scanner():
 def reset_strategy_lock():
     STRATEGY_STATE["running_trades"] = []
     STRATEGY_STATE["spot_last_alert_key"] = ""
+    STRATEGY_STATE["locked_ce_strike"] = 0
+    STRATEGY_STATE["locked_pe_strike"] = 0
     return {"status": "reset_ok"}
 
 @app.get("/api/test_telegram")
 def test_telegram():
     msg = (
-        "🟢 [TEST SYNC SIGNAL]\n"
-        "INDEX: NIFTY 50 | Price: 25855.45\n"
-        "STRIKE: 25850 CE | Price: 111.25\n"
-        "Entry: >170 | SL: 147 | Target: 247"
+        "<b>🔥 25250 CE</b>\n\n"
+        "<b>ENTRY  :  70</b>\n"
+        "<b>SL         :  47</b>\n"
+        "<b>TARGET :  147</b>"
     )
     res = _send_telegram_sync(msg)
     ist_time = get_current_ist_time().strftime("%I:%M:%S %p")
