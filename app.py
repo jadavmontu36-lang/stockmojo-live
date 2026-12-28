@@ -25,11 +25,15 @@ TELEGRAM_CHAT_ID = "@hariteam4770_bot"
 
 smartApi = SmartConnect(API_KEY)
 LAST_LOGIN_TIME = 0
+LAST_LOGIN_ATTEMPT = 0
 
 def ensure_angel_login(force=False):
-    global LAST_LOGIN_TIME
+    global LAST_LOGIN_TIME, LAST_LOGIN_ATTEMPT
     now = time.time()
+    if (not force) and (now - LAST_LOGIN_ATTEMPT) < 30:
+        return
     if force or (now - LAST_LOGIN_TIME) > 14400:
+        LAST_LOGIN_ATTEMPT = now
         try:
             totp = pyotp.TOTP(TOTP_SECRET).now()
             data = smartApi.generateSession(CLIENT_CODE, PIN, totp)
@@ -550,11 +554,32 @@ def toggle_golden_time():
     STRATEGY_STATE["golden_time_enabled"] = not STRATEGY_STATE["golden_time_enabled"]
     return {"golden_time_enabled": STRATEGY_STATE["golden_time_enabled"]}
 
+@app.get("/api/fast_scanner")
+def get_fast_scanner():
+    """Ultra-fast endpoint for /scanner - zero Angel API blocking."""
+    cached = CACHE_STORE.get("market_data")
+    if cached:
+        return {
+            "spot": cached["spot"],
+            "levels": cached["levels"],
+            "oi_summary": cached["oi_summary"],
+            "golden_time": {
+                "enabled": STRATEGY_STATE["golden_time_enabled"],
+                "is_active_now": is_in_golden_time(),
+                "ist_clock": get_current_ist_time().strftime("%H:%M:%S")
+            },
+            "pre_alerts": STRATEGY_STATE["pre_alerts"],
+            "slab_strikes": STRATEGY_STATE["slab_strikes"],
+            "running_trades": STRATEGY_STATE["running_trades"],
+            "hit_history": STRATEGY_STATE["hit_history"][:20]
+        }
+    return get_market_data(tf="5m")
+
 @app.get("/api/market_data")
 def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 0, selected_pe_strike: int = 0):
     now = time.time()
     is_default_req = (selected_ce_strike == 0 and selected_pe_strike == 0 and not expiry and tf == "5m")
-    if is_default_req and CACHE_STORE["market_data"] and (now - CACHE_STORE["market_time"]) < 2.5:
+    if is_default_req and CACHE_STORE["market_data"] and (now - CACHE_STORE["market_time"]) < 1.5:
         return CACHE_STORE["market_data"]
 
     ensure_angel_login()
@@ -761,7 +786,7 @@ def _background_market_scanner():
                 get_market_data()
         except Exception as e:
             print("Background Scanner Error:", e)
-        time.sleep(4.0)
+        time.sleep(1.5)
 
 @app.on_event("startup")
 def start_background_scanner():
@@ -987,7 +1012,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                 if (d.alert_logs && d.alert_logs.length) document.getElementById('alertLogList').innerHTML = d.alert_logs.map(a => `<div class="alert-item"><b style="color:#b45309;">[${a.time}]</b> ${a.msg}</div>`).join('');
             } catch (e) {}
         }
-        fetchTerminal(true, 'ALL'); setInterval(() => fetchTerminal(false, 'ALL'), 3000);
+        fetchTerminal(true, 'ALL'); setInterval(() => fetchTerminal(false, 'ALL'), 2000);
     </script>
 </body>
 </html>
@@ -1072,7 +1097,7 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
                 document.getElementById('adviceBox').style.borderColor = s.bias_color; document.getElementById('adviceText').innerHTML = s.advice.replace(/\*\*(.*?)\*\*/g, '<b>$1</b>');
             } catch (e) {}
         }
-        loadOIData(); setInterval(loadOIData, 3000);
+        loadOIData(); setInterval(loadOIData, 2000);
     </script>
 </body>
 </html>
@@ -1255,7 +1280,7 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
                 scheduleSmoothOverlay();
             } catch (e) {}
         }
-        loadFullScreenData(true, 'ALL'); setInterval(() => loadFullScreenData(false, 'ALL'), 3000);
+        loadFullScreenData(true, 'ALL'); setInterval(() => loadFullScreenData(false, 'ALL'), 2000);
     </script>
 </body>
 </html>
@@ -1404,7 +1429,7 @@ SCANNER_HTML = r"""<!DOCTYPE html>
         async function resetAllTrades() { await fetch('/api/reset_lock', { method: 'POST' }); loadDesk(); }
         async function loadDesk() {
             try {
-                const d = await (await fetch('/api/market_data?tf=5m')).json();
+                const d = await (await fetch('/api/fast_scanner')).json();
                 const gt = d.golden_time || {}, gBtn = document.getElementById('btnGolden');
                 gBtn.innerText = `⏰ Golden Filter: ${gt.enabled ? 'ON' : 'OFF'}`;
                 gBtn.className = `btn ${gt.enabled ? 'btn-gt-on' : 'btn-gt-off'}`;
@@ -1423,7 +1448,7 @@ SCANNER_HTML = r"""<!DOCTYPE html>
                 if (hits.length) document.getElementById('hitBody').innerHTML = hits.map(h => `<tr><td>${h.time}</td><td><b>${h.strike}</b></td><td>${h.slab}</td><td>${h.entry}→${h.exit}</td><td class="${h.result.includes('HIT ✅') ? 'hit-row-ok' : 'hit-row-sl'}">${h.pts >= 0 ? '+' : ''}${h.pts}</td><td class="${h.result.includes('HIT ✅') ? 'hit-row-ok' : 'hit-row-sl'}">${h.result}</td></tr>`).join('');
             } catch (e) {}
         }
-        loadDesk(); setInterval(loadDesk, 3000);
+        loadDesk(); setInterval(loadDesk, 1000);
     </script>
 </body>
 </html>
