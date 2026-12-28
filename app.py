@@ -1,6 +1,8 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
 from SmartApi import SmartConnect
+from SmartApi.smartWebSocketV2 import SmartWebSocketV2
+import asyncio
 import pyotp
 import datetime
 import json
@@ -560,7 +562,8 @@ def get_fast_scanner():
     cached = CACHE_STORE.get("market_data")
     if cached:
         return {
-            "spot": cached["spot"],
+            "spot": CACHE_STORE["last_spot"],
+            "ws_live": WS_CONNECTED,
             "levels": cached["levels"],
             "oi_summary": cached["oi_summary"],
             "golden_time": {
@@ -584,13 +587,14 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
 
     ensure_angel_login()
     spot = CACHE_STORE["last_spot"]
-    try:
-        res = smartApi.ltpData("NSE", "Nifty 50", "99926000")
-        if res and isinstance(res, dict) and res.get("data") and res["data"].get("ltp"):
-            spot = float(res["data"]["ltp"])
-            CACHE_STORE["last_spot"] = spot
-    except Exception:
-        pass
+    if not WS_CONNECTED:
+        try:
+            res = smartApi.ltpData("NSE", "Nifty 50", "99926000")
+            if res and isinstance(res, dict) and res.get("data") and res["data"].get("ltp"):
+                spot = float(res["data"]["ltp"])
+                CACHE_STORE["last_spot"] = spot
+        except Exception:
+            pass
 
     interval = TF_MAP.get(tf, "FIVE_MINUTE")
     spot_candles = get_spot_30d_candles(interval)
@@ -614,7 +618,10 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
         if "PE" in token_map.get(s, {}):
             token_infos.append(token_map[s]["PE"])
 
-    live_quotes = fetch_live_nfo_quotes(token_infos)
+    # Start Angel One SmartWebSocketV2 for live tick stream
+    ensure_ws_running([x["token"] for x in token_infos if x.get("token")])
+
+    live_quotes = fetch_live_nfo_quotes(token_infos) if not WS_CONNECTED else {}
 
     chain = []
     for s in strikes:
@@ -668,9 +675,10 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
     s_base = math.floor(spot / 100.0) * 100
     result = {
         "spot": spot,
+        "ws_live": WS_CONNECTED,
         "spot_open": spot_open, "ce_open": ce_open, "pe_open": pe_open,
         "atm_strike": atm_strike, "active_expiry": active_expiry, "all_expiries": all_expiries[:6],
-        "tokens_loaded": len(INSTRUMENT_CACHE), "live_matched": len(live_quotes),
+        "tokens_loaded": len(INSTRUMENT_CACHE), "live_matched": len(CACHE_STORE["live_opt_cache"]),
         "active_ce": active_ce, "active_pe": active_pe,
         "candles": spot_candles, "spot_ema9": spot_ema_list,
         "ce_candles": ce_candles, "ce_ema9": calc_ema_series(ce_candles, 9),
@@ -771,6 +779,103 @@ def get_daywise_backtest():
 
     return {"days": day_results, "summary": {"total_days": len(day_results), "total_trades": total_trades, "hits": total_hits, "sls": total_sls, "win_rate": round((total_hits / total_trades) * 100, 1) if total_trades > 0 else 0.0, "net_pts": round(net_pts, 1)}}
 
+# ==================== 6.5. ANGEL ONE SMART WEBSOCKET V2 (LIVE TICK ENGINE) ====================
+LIVE_TICKS = {}
+WS_CONNECTED = False
+WS_SUBSCRIBED_TOKENS = set()
+sws_client = None
+
+def start_angel_websocket(tokens_list):
+    """Angel One SmartWebSocketV2 - મિલિસેકન્ડમાં લાઈવ ભાવ લાવવા માટે."""
+    global WS_CONNECTED, sws_client, WS_SUBSCRIBED_TOKENS
+    if not tokens_list:
+        return
+    try:
+        ensure_angel_login()
+        auth_token = smartApi.access_token
+        feed_token = smartApi.getfeedToken()
+        if not auth_token or not feed_token:
+            return
+
+        sws = SmartWebSocketV2(auth_token, API_KEY, CLIENT_CODE, feed_token)
+        sws_client = sws
+
+        def on_data(wsapp, message):
+            try:
+                tok = str(message.get("token", "")).strip()
+                ltp_raw = message.get("last_traded_price", 0)
+                oi_raw = message.get("open_interest", 0)
+                if tok and ltp_raw:
+                    ltp = float(ltp_raw) / 100.0
+                    LIVE_TICKS[tok] = {"ltp": ltp, "oi": int(oi_raw or 0), "ts": time.time()}
+                    if tok == "99926000":
+                        CACHE_STORE["last_spot"] = ltp
+                    else:
+                        prev = CACHE_STORE["live_opt_cache"].get(tok, {})
+                        oi_val = int(oi_raw or prev.get("oi", 0))
+                        if tok not in CACHE_STORE["oi_baseline"] and oi_val > 0:
+                            CACHE_STORE["oi_baseline"][tok] = oi_val
+                        oi_chg = oi_val - CACHE_STORE["oi_baseline"].get(tok, oi_val)
+                        CACHE_STORE["live_opt_cache"][tok] = {"ltp": ltp, "oi": oi_val, "oi_chg": oi_chg}
+            except Exception:
+                pass
+
+        def on_open(wsapp):
+            global WS_CONNECTED
+            WS_CONNECTED = True
+            print("🚀 Angel One SmartWebSocketV2 Connected!")
+            token_groups = [
+                {"exchangeType": 1, "tokens": ["99926000"]},
+                {"exchangeType": 2, "tokens": list(set(tokens_list))}
+            ]
+            sws.subscribe("hari_4770_ws", 2, token_groups)
+            WS_SUBSCRIBED_TOKENS.update(tokens_list)
+
+        def on_error(wsapp, error):
+            global WS_CONNECTED
+            WS_CONNECTED = False
+            print("⚠️ WS Error:", error)
+
+        def on_close(wsapp):
+            global WS_CONNECTED
+            WS_CONNECTED = False
+            print("⚠️ WS Closed - will reconnect...")
+
+        sws.on_open = on_open
+        sws.on_data = on_data
+        sws.on_error = on_error
+        sws.on_close = on_close
+        sws.connect()
+    except Exception as e:
+        WS_CONNECTED = False
+        print("❌ WebSocket Start Error:", e)
+
+def ensure_ws_running(nfo_tokens):
+    global WS_CONNECTED
+    if not WS_CONNECTED and nfo_tokens:
+        threading.Thread(target=start_angel_websocket, args=(nfo_tokens[:30],), daemon=True).start()
+
+@app.websocket("/ws/live")
+async def websocket_live_endpoint(websocket: WebSocket):
+    """Browser સાથે સીધું 0.5s નું સુપરફાસ્ટ કનેક્શન."""
+    await websocket.accept()
+    try:
+        while True:
+            payload = {
+                "spot": CACHE_STORE["last_spot"],
+                "ws_live": WS_CONNECTED,
+                "running_trades": STRATEGY_STATE["running_trades"],
+                "pre_alerts": STRATEGY_STATE["pre_alerts"],
+                "slab_strikes": STRATEGY_STATE["slab_strikes"],
+                "ist_clock": get_current_ist_time().strftime("%H:%M:%S")
+            }
+            await websocket.send_json(payload)
+            await asyncio.sleep(0.5)
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+
 # ==================== 7. BACKGROUND AUTO-SCANNER ====================
 def _background_market_scanner():
     last_reset_day = None
@@ -815,7 +920,7 @@ def test_telegram():
 TERMINAL_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
-    <title>Hari 47-70 Master Terminal (Chart OI Bars + Live Countdown)</title>
+    <title>Hari 47-70 Master Terminal (WebSocket Live + OI Bars)</title>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
@@ -982,12 +1087,26 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
         function autoSelectATM() { selectedCE = 0; selectedPE = 0; fetchTerminal(true, 'ALL'); }
         async function resetLock() { await fetch('/api/reset_lock', { method: 'POST' }); fetchTerminal(false, 'ALL'); }
         async function testTelegram() { let r = await fetch('/api/test_telegram'); alert("Telegram Response: " + JSON.stringify(await r.json())); fetchTerminal(false, 'ALL'); }
+        function connectLiveWS() {
+            const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+            const ws = new WebSocket(proto + location.host + '/ws/live');
+            ws.onmessage = (evt) => {
+                try {
+                    const msg = JSON.parse(evt.data);
+                    if (msg.spot) {
+                        document.getElementById('spotBadge').innerText = `NIFTY 50: ₹${msg.spot.toFixed(2)} ${msg.ws_live ? '🟢' : ''}`;
+                    }
+                } catch (e) {}
+            };
+            ws.onclose = () => setTimeout(connectLiveWS, 2000);
+        }
+        connectLiveWS();
         async function fetchTerminal(fit = false, fitTarget = 'ALL') {
             try {
                 const tf = document.getElementById('tfSelect').value, expVal = expiryInitialized ? document.getElementById('expSelect').value : "";
                 let d = await (await fetch(`/api/market_data?tf=${tf}&expiry=${expVal}&selected_ce_strike=${selectedCE}&selected_pe_strike=${selectedPE}`)).json();
-                document.getElementById('spotBadge').innerText = `NIFTY 50: ₹${d.spot.toFixed(2)}`;
-                document.getElementById('tokenStatus').innerText = d.live_matched > 0 ? `Live Angel (${d.live_matched} active)` : `Syncing (${d.tokens_loaded})...`;
+                document.getElementById('spotBadge').innerText = `NIFTY 50: ₹${d.spot.toFixed(2)} ${d.ws_live ? '🟢' : ''}`;
+                document.getElementById('tokenStatus').innerText = d.ws_live ? `⚡ WS Live (${d.live_matched})` : (d.live_matched > 0 ? `Live Angel (${d.live_matched})` : `Syncing (${d.tokens_loaded})...`);
                 if (!expiryInitialized && d.all_expiries && d.all_expiries.length) {
                     document.getElementById('expSelect').innerHTML = d.all_expiries.map(e => `<option value="${e}" ${e === d.active_expiry ? 'selected' : ''}>${e}</option>`).join('');
                     expiryInitialized = true;
@@ -1269,7 +1388,7 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
                 const tf = document.getElementById('fsTfSelect').value;
                 const d = await (await fetch(`/api/market_data?tf=${tf}&selected_ce_strike=${selectedCE}&selected_pe_strike=${selectedPE}`)).json();
                 fullPayload = d; renderFsOptionChainTable(d); if (isReplayMode) return;
-                document.getElementById('fsSpotBadge').innerText = `NIFTY 50: ₹${d.spot.toFixed(2)}`;
+                document.getElementById('fsSpotBadge').innerText = `NIFTY 50: ₹${d.spot.toFixed(2)} ${d.ws_live ? '🟢' : ''}`;
                 document.getElementById('fsPcrBadge').innerText = `PCR: ${d.oi_summary.pcr} | ${d.oi_summary.signal}`;
                 document.getElementById('fs_lbl_ce').innerText = `CALL: ${d.active_ce} CE • ${d.levels.ce.status}`;
                 document.getElementById('fs_lbl_pe').innerText = `PUT: ${d.active_pe} PE • ${d.levels.pe.status}`;
@@ -1357,7 +1476,7 @@ BACKTEST_HTML = r"""<!DOCTYPE html>
 SCANNER_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
-    <title>Hari 47-70 Trade Desk (Sync + Pre-Alert + Golden Time + Running Trades)</title>
+    <title>Hari 47-70 Trade Desk (WebSocket Live + Sync + Pre-Alert)</title>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <style>
@@ -1410,7 +1529,7 @@ SCANNER_HTML = r"""<!DOCTYPE html>
     </div>
     <div class="main-cols">
         <div class="card">
-            <div class="card-hdr"><span>🎯 ACTIVE 70→147 / 170→247 / 270→347 STRIKES (CE & PE)</span><span style="font-size:11px; color:#64748b;">Sync = Spot + Strike બંને કન્ફર્મ</span></div>
+            <div class="card-hdr"><span>🎯 ACTIVE 70→147 / 170→247 / 270→347 STRIKES (CE & PE)</span><span style="font-size:11px; color:#64748b;" id="wsBadge">Sync = Spot + Strike બંને કન્ફર્મ</span></div>
             <table><thead><tr><th>STRIKE</th><th>LTP</th><th>SL (47)</th><th>BUY (70)</th><th>TARGET</th><th>SLAB</th><th>OI / CHG</th><th>SYNC STATUS</th></tr></thead><tbody id="slabBody"><tr><td colspan="8">Loading active strikes...</td></tr></tbody></table>
         </div>
         <div style="display:flex; flex-direction:column; gap:10px;">
@@ -1427,6 +1546,27 @@ SCANNER_HTML = r"""<!DOCTYPE html>
     <script>
         async function toggleGolden() { await fetch('/api/toggle_golden_time', { method: 'POST' }); loadDesk(); }
         async function resetAllTrades() { await fetch('/api/reset_lock', { method: 'POST' }); loadDesk(); }
+        function renderSlabsAndRunning(preAlerts, slabStrikes, runningTrades) {
+            const preBox = document.getElementById('preAlertBox');
+            if (preAlerts && preAlerts.length) { preBox.style.display = 'block'; preBox.innerHTML = preAlerts.map(p => `<div>${p.msg} (LTP: ₹${p.ltp})</div>`).join(''); } else preBox.style.display = 'none';
+            document.getElementById('slabBody').innerHTML = (slabStrikes || []).map(r => `<tr><td style="color:${r.side === 'CE' ? '#047857' : '#be123c'};font-weight:900;">${r.strike} ${r.side}</td><td><b>₹${r.ltp}</b></td><td style="color:#dc2626;">${r.lvl_47}</td><td style="color:#15803d;">${r.lvl_70}</td><td style="color:#0284c7;"><b>${r.target}</b></td><td>${r.slab}</td><td style="font-size:11px;color:#475569;">${r.oi_str} (${r.oi_chg_str})</td><td><span class="${r.sync_ok ? 'pill-sync' : (r.above_70 ? 'pill-nosync' : 'pill-wait')}">${r.sync_label}</span></td></tr>`).join('') || '<tr><td colspan="8">47–350 રેન્જમાં કોઈ સ્ટ્રાઈક નથી.</td></tr>';
+            const rBox = document.getElementById('runningBox');
+            rBox.innerHTML = (runningTrades && runningTrades.length) ? runningTrades.map(t => `<div class="run-card"><div><div style="font-weight:900;font-size:13.5px;">${t.strike} ${t.side} <span style="color:#0369a1;">(${t.slab})</span></div><div style="font-size:11.5px;color:#475569;">Entry: ₹${t.entry} | SL: ${t.sl} | TGT: ${t.target} | Time: ${t.time}</div></div><div style="text-align:right;"><div style="font-size:15px;font-weight:900;color:${t.pnl >= 0 ? '#15803d' : '#dc2626'};">${t.pnl >= 0 ? '+' : ''}${t.pnl} pts</div><div style="font-size:11px;font-weight:800;">LTP: ₹${t.ltp} (બાકી: ${t.rem_pts})</div></div></div>`).join('') : '<div style="color:#64748b; font-size:12.5px;">અત્યારે કોઈ ચાલુ (Running) ટ્રેડ નથી.</div>';
+        }
+        function connectDeskWS() {
+            const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+            const ws = new WebSocket(proto + location.host + '/ws/live');
+            ws.onmessage = (evt) => {
+                try {
+                    const msg = JSON.parse(evt.data);
+                    if (msg.spot) document.getElementById('dSpot').innerText = `₹${msg.spot.toFixed(2)} ${msg.ws_live ? '🟢' : ''}`;
+                    document.getElementById('wsBadge').innerText = msg.ws_live ? '⚡ Angel WS LIVE (0.5s)' : 'Sync = Spot + Strike બંને કન્ફર્મ';
+                    renderSlabsAndRunning(msg.pre_alerts, msg.slab_strikes, msg.running_trades);
+                } catch (e) {}
+            };
+            ws.onclose = () => setTimeout(connectDeskWS, 2000);
+        }
+        connectDeskWS();
         async function loadDesk() {
             try {
                 const d = await (await fetch('/api/fast_scanner')).json();
@@ -1434,16 +1574,12 @@ SCANNER_HTML = r"""<!DOCTYPE html>
                 gBtn.innerText = `⏰ Golden Filter: ${gt.enabled ? 'ON' : 'OFF'}`;
                 gBtn.className = `btn ${gt.enabled ? 'btn-gt-on' : 'btn-gt-off'}`;
                 document.getElementById('deskClock').innerText = `IST: ${gt.ist_clock || '--'} | Window: ${gt.is_active_now ? '🟢 GOLDEN TIME ACTIVE' : '🟡 OUTSIDE GOLDEN WINDOW'}`;
-                document.getElementById('dSpot').innerText = `₹${d.spot.toFixed(2)}`;
+                document.getElementById('dSpot').innerText = `₹${d.spot.toFixed(2)} ${d.ws_live ? '🟢' : ''}`;
                 document.getElementById('dSpotStatus').innerText = `${d.levels.spot_47} / ${d.levels.spot_70} • ${d.levels.spot_status}`;
                 document.getElementById('dPcr').innerText = `${d.oi_summary.pcr} • ${d.oi_summary.signal.split(' ')[0]}`;
                 document.getElementById('dPcr').style.color = d.oi_summary.bias_color;
                 document.getElementById('dCounts').innerText = `${(d.running_trades || []).length} / ${(d.hit_history || []).length}`;
-                const preBox = document.getElementById('preAlertBox');
-                if (d.pre_alerts && d.pre_alerts.length) { preBox.style.display = 'block'; preBox.innerHTML = d.pre_alerts.map(p => `<div>${p.msg} (LTP: ₹${p.ltp})</div>`).join(''); } else preBox.style.display = 'none';
-                document.getElementById('slabBody').innerHTML = (d.slab_strikes || []).map(r => `<tr><td style="color:${r.side === 'CE' ? '#047857' : '#be123c'};font-weight:900;">${r.strike} ${r.side}</td><td><b>₹${r.ltp}</b></td><td style="color:#dc2626;">${r.lvl_47}</td><td style="color:#15803d;">${r.lvl_70}</td><td style="color:#0284c7;"><b>${r.target}</b></td><td>${r.slab}</td><td style="font-size:11px;color:#475569;">${r.oi_str} (${r.oi_chg_str})</td><td><span class="${r.sync_ok ? 'pill-sync' : (r.above_70 ? 'pill-nosync' : 'pill-wait')}">${r.sync_label}</span></td></tr>`).join('') || '<tr><td colspan="8">47–350 રેન્જમાં કોઈ સ્ટ્રાઈક નથી.</td></tr>';
-                const rBox = document.getElementById('runningBox');
-                rBox.innerHTML = (d.running_trades && d.running_trades.length) ? d.running_trades.map(t => `<div class="run-card"><div><div style="font-weight:900;font-size:13.5px;">${t.strike} ${t.side} <span style="color:#0369a1;">(${t.slab})</span></div><div style="font-size:11.5px;color:#475569;">Entry: ₹${t.entry} | SL: ${t.sl} | TGT: ${t.target} | Time: ${t.time}</div></div><div style="text-align:right;"><div style="font-size:15px;font-weight:900;color:${t.pnl >= 0 ? '#15803d' : '#dc2626'};">${t.pnl >= 0 ? '+' : ''}${t.pnl} pts</div><div style="font-size:11px;font-weight:800;">LTP: ₹${t.ltp} (બાકી: ${t.rem_pts})</div></div></div>`).join('') : '<div style="color:#64748b; font-size:12.5px;">અત્યારે કોઈ ચાલુ (Running) ટ્રેડ નથી.</div>';
+                renderSlabsAndRunning(d.pre_alerts, d.slab_strikes, d.running_trades);
                 const hits = d.hit_history || []; document.getElementById('hitBadge').innerText = `${hits.length} Trades`;
                 if (hits.length) document.getElementById('hitBody').innerHTML = hits.map(h => `<tr><td>${h.time}</td><td><b>${h.strike}</b></td><td>${h.slab}</td><td>${h.entry}→${h.exit}</td><td class="${h.result.includes('HIT ✅') ? 'hit-row-ok' : 'hit-row-sl'}">${h.pts >= 0 ? '+' : ''}${h.pts}</td><td class="${h.result.includes('HIT ✅') ? 'hit-row-ok' : 'hit-row-sl'}">${h.result}</td></tr>`).join('');
             } catch (e) {}
