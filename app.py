@@ -1225,7 +1225,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
 </html>
 """
 
-# ==================== 9. PAGE 2: /oi (OI RADAR & CONFIRMATION WITH CE% / PE%) ====================
+# ==================== 9. PAGE 2: /oi (OI RADAR & CONFIRMATION WITH CE% / PE% ON BARS) ====================
 OI_PAGE_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
@@ -1251,8 +1251,8 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
         .bar-chart-wrap { display: flex; align-items: flex-end; justify-content: space-around; height: 260px; padding: 10px 6px 26px 6px; border-bottom: 2px solid #94a3b8; gap: 6px; }
         .bar-group { display: flex; flex-direction: column; align-items: center; flex: 1; height: 100%; justify-content: flex-end; position: relative; }
         .bars-pair { display: flex; align-items: flex-end; gap: 2px; height: 100%; width: 100%; justify-content: center; }
-        .v-bar-ce { width: 42%; background: #ef4444; border-radius: 3px 3px 0 0; min-height: 2px; }
-        .v-bar-pe { width: 42%; background: #10b981; border-radius: 3px 3px 0 0; min-height: 2px; }
+        .v-bar-ce { width: 100%; background: #ef4444; border-radius: 3px 3px 0 0; min-height: 2px; }
+        .v-bar-pe { width: 100%; background: #10b981; border-radius: 3px 3px 0 0; min-height: 2px; }
         .bar-strike { position: absolute; bottom: -22px; font-size: 10.5px; font-weight: 800; color: #334155; }
         .advice-box { background: #eff6ff; border: 2px solid #3b82f6; border-radius: 8px; padding: 14px 18px; }
         .advice-hdr { font-size: 15px; font-weight: 900; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; }
@@ -1340,7 +1340,24 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
                 }).join('');
                 const focus = chain.filter(r => Math.abs(r.strike - d.atm_strike) <= 200); let maxOi = 1;
                 focus.forEach(r => { if (r.oi_ce > maxOi) maxOi = r.oi_ce; if (r.oi_pe > maxOi) maxOi = r.oi_pe; });
-                document.getElementById('oiBarChart').innerHTML = focus.map(r => `<div class="bar-group"><div class="bars-pair"><div class="v-bar-ce" style="height:${Math.round((r.oi_ce/maxOi)*100)}%;"></div><div class="v-bar-pe" style="height:${Math.round((r.oi_pe/maxOi)*100)}%;"></div></div><div class="bar-strike">${r.strike}</div></div>`).join('');
+                document.getElementById('oiBarChart').innerHTML = focus.map(r => {
+                    const tot = r.oi_ce + r.oi_pe;
+                    const ceP = tot > 0 ? Math.round((r.oi_ce / tot) * 100) : 0;
+                    const peP = tot > 0 ? (100 - ceP) : 0;
+                    return `<div class="bar-group">
+                        <div class="bars-pair">
+                            <div style="width:42%;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;">
+                                <span style="font-size:10px;font-weight:900;color:#dc2626;margin-bottom:2px;">${ceP}%</span>
+                                <div class="v-bar-ce" style="width:100%;height:${Math.round((r.oi_ce/maxOi)*88)}%;"></div>
+                            </div>
+                            <div style="width:42%;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;">
+                                <span style="font-size:10px;font-weight:900;color:#16a34a;margin-bottom:2px;">${peP}%</span>
+                                <div class="v-bar-pe" style="width:100%;height:${Math.round((r.oi_pe/maxOi)*88)}%;"></div>
+                            </div>
+                        </div>
+                        <div class="bar-strike">${r.strike}</div>
+                    </div>`;
+                }).join('');
                 document.getElementById('signalPill').innerText = s.signal; document.getElementById('signalPill').style.background = s.bias_color;
                 document.getElementById('adviceBox').style.borderColor = s.bias_color; document.getElementById('adviceText').innerHTML = s.advice.replace(/\*\*(.*?)\*\*/g, '<b>$1</b>');
             } catch (e) {}
