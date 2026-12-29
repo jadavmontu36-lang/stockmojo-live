@@ -645,7 +645,6 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
 
     ensure_angel_login()
     spot = CACHE_STORE["last_spot"]
-    # Always fallback to fresh HTTP Spot quote if WS hasn't ticked in the last 3 seconds
     if (not WS_CONNECTED) or (now - CACHE_STORE.get("last_ws_tick_time", 0)) > 3.0:
         try:
             res = smartApi.ltpData("NSE", "Nifty 50", "99926000")
@@ -677,10 +676,8 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
         if "PE" in token_map.get(s, {}):
             token_infos.append(token_map[s]["PE"])
 
-    # Keep Angel One SmartWebSocketV2 alive for tick stream
     ensure_ws_running([x["token"] for x in token_infos if x.get("token")])
 
-    # Always fetch fresh NFO quotes (FULL mode) so Open Interest (OI) percentages update dynamically!
     live_quotes = fetch_live_nfo_quotes(token_infos)
 
     chain = []
@@ -729,8 +726,8 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
         pe_candles = [{"time": c["time"], "ist_date": c["ist_date"], "open": round(max(5.0, base_p - (c["open"] - spot)*0.5), 2), "high": round(max(5.0, base_p - (c["low"] - spot)*0.5), 2), "low": round(max(5.0, base_p - (c["high"] - spot)*0.5), 2), "close": round(max(5.0, base_p - (c["close"] - spot)*0.5), 2)} for c in spot_candles[-120:]]
 
     spot_open = get_latest_day_open(spot_candles, spot)
-    ce_open = get_latest_day_open(ce_candles, ce_candles[-1]["close"])
-    pe_open = get_latest_day_open(pe_candles, pe_candles[-1]["close"])
+    ce_open = get_latest_day_open(ce_candles, ce_candles[-1]["close"] if ce_candles else 100.0)
+    pe_open = get_latest_day_open(pe_candles, pe_candles[-1]["close"] if pe_candles else 100.0)
 
     s_base = math.floor(spot / 100.0) * 100
     result = {
@@ -1031,6 +1028,19 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
         .active-pe-cell { outline: 2px solid #be123c; background: #fecdd3 !important; }
         .atm-row { background: #fef3c7 !important; font-weight: 900; border-top: 1.5px solid #f59e0b; border-bottom: 1.5px solid #f59e0b; }
         .in-range-badge { background: #dcfce7; border: 1px solid #86efac; border-radius: 4px; padding: 1px 5px; }
+        @media (max-width: 768px) {
+            body { height: auto; overflow-y: auto; }
+            .top-navbar { height: auto; flex-wrap: wrap; gap: 6px; padding: 8px; }
+            .brand { width: 100%; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+            .workspace { flex-direction: column; height: auto; }
+            .charts-column { flex: none; width: 100%; }
+            .spot-card { height: 320px; flex: none; }
+            .opt-row { flex-direction: column; height: auto; flex: none; }
+            .opt-card { height: 240px; flex: none; }
+            .right-panel { flex: none; width: 100%; min-width: 100%; border-left: none; border-top: 2px solid #cbd5e1; }
+            .alert-box { height: auto; max-height: 220px; }
+            .chain-scroll { max-height: 360px; overflow-x: auto; }
+        }
     </style>
 </head>
 <body>
@@ -1042,7 +1052,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                 <select id="expSelect" class="btn-ctrl" style="border-color:#0284c7; color:#0369a1;" onchange="fetchTerminal(true)"><option value="">Loading...</option></select>
             </label>
         </div>
-        <div style="display:flex; gap:6px; align-items:center;">
+        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
             <a href="/scanner" class="btn-ctrl" style="background:#fee2e2; border-color:#ef4444; color:#b91c1c; font-weight:900;">🔥 Trade Desk</a>
             <a href="/replay" class="btn-ctrl" style="background:#e0f2fe; border-color:#0284c7; color:#0369a1; font-weight:900;">🎬 Replay</a>
             <a href="/oi" class="btn-ctrl" style="background:#dcfce7; border-color:#16a34a; color:#15803d; font-weight:900;">📊 OI Radar</a>
@@ -1236,6 +1246,14 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
         .advice-hdr { font-size: 15px; font-weight: 900; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; }
         .advice-body { font-size: 14.5px; font-weight: 700; line-height: 1.65; color: #0f172a; white-space: pre-line; }
         .signal-pill { padding: 4px 12px; border-radius: 20px; color: #ffffff; font-size: 12.5px; font-weight: 900; }
+        @media (max-width: 768px) {
+            body { padding: 8px; }
+            .top-bar { flex-direction: column; align-items: flex-start; gap: 8px; padding: 10px; }
+            .stats-grid { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+            .main-grid { grid-template-columns: 1fr; gap: 10px; }
+            .card { overflow-x: auto; }
+            table { min-width: 520px; }
+        }
     </style>
 </head>
 <body>
@@ -1244,7 +1262,7 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
             <h2 style="color:#0369a1; font-size:18px;">📊 HARI 47-70 — LIVE OI, OI CHANGE & BREAKOUT CONFIRMATION RADAR</h2>
             <p style="font-size:12px; color:#64748b; margin-top:2px;" id="subInfo">Loading live Angel One Option Interest data...</p>
         </div>
-        <div style="display:flex; gap:8px;">
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
             <a href="/scanner" class="btn-back" style="background:#ef4444;">🔥 Trade Desk</a>
             <a href="/replay" class="btn-back" style="background:#0369a1;">🎬 Replay</a>
             <a href="/backtest" class="btn-back" style="background:#f59e0b;">📅 Backtest</a>
@@ -1335,12 +1353,25 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
         .oi-bar-ce { height: 9px; background: rgba(239,68,68,0.82); border-radius: 2px 0 0 2px; }
         .oi-bar-pe { height: 9px; background: rgba(16,185,129,0.82); border-radius: 2px 0 0 2px; }
         .price-timer-tag { position: absolute; right: 4px; z-index: 15; background: #0f172a; color: #38bdf8; font-size: 10.5px; font-weight: 900; padding: 1px 5px; border-radius: 3px; pointer-events: none; font-variant-numeric: tabular-nums; border: 1px solid #38bdf8; }
+        @media (max-width: 768px) {
+            body { height: auto; overflow-y: auto; }
+            .top-navbar { height: auto; flex-wrap: wrap; gap: 6px; padding: 8px; }
+            .brand { width: 100%; flex-wrap: wrap; justify-content: space-between; gap: 6px; }
+            .replay-bar { height: auto; flex-wrap: wrap; padding: 6px 8px; }
+            .fs-workspace { flex-direction: column; height: auto; }
+            .full-charts-grid { flex: none; width: 100%; }
+            .spot-full { height: 320px; flex: none; }
+            .opt-row-full { flex-direction: column; height: auto; flex: none; }
+            .opt-full { height: 240px; flex: none; }
+            #fs_chain_panel { width: 100%; min-width: 100%; border-left: none; border-top: 2px solid #cbd5e1; max-height: 360px; }
+            #fs_spot_oi_overlay { width: 150px; right: 56px; }
+        }
     </style>
 </head>
 <body>
     <div class="top-navbar">
         <div class="brand"><span>🎬 FULL-SCREEN INDEX + CE/PE + LIVE OI BARS</span><span class="spot-badge" id="fsSpotBadge">NIFTY 50: --</span><span id="fsPcrBadge" style="font-size:11.5px;font-weight:800;color:#475569;">PCR: --</span></div>
-        <div style="display:flex; gap:6px; align-items:center;">
+        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
             <button id="btnToggleChain" class="btn-ctrl" onclick="toggleOptionChain()">📋 Option Chain: OFF</button>
             <select id="fsTfSelect" class="btn-ctrl" onchange="loadFullScreenData(true, 'ALL')"><option value="1m">1m</option><option value="3m">3m</option><option value="5m" selected>5m</option><option value="15m">15m</option></select>
             <a href="/scanner" class="btn-ctrl" style="background:#fee2e2; border-color:#ef4444; color:#b91c1c; font-weight:900;">🔥 Trade Desk</a>
@@ -1351,7 +1382,7 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
     </div>
     <div class="replay-bar">
         <button id="btnReplayToggle" class="replay-btn" onclick="toggleReplayMode()">⏪ Replay OI</button>
-        <div id="replayControls" style="display:none; flex:1; align-items:center; gap:8px;">
+        <div id="replayControls" style="display:none; flex:1; align-items:center; gap:8px; flex-wrap:wrap;">
             <button class="replay-btn" onclick="stepReplay(-1)">⏮</button><button id="btnReplayPlay" class="replay-btn" onclick="toggleReplayPlay()">▶ Play</button><button class="replay-btn" onclick="stepReplay(1)">⏭</button>
             <input type="range" id="replaySlider" min="1" max="100" value="100" oninput="onReplayScrub(this.value)">
             <select id="replaySpeed" class="replay-btn"><option value="1000">1x</option><option value="500" selected>2x</option><option value="250">4x</option></select>
@@ -1516,6 +1547,12 @@ BACKTEST_HTML = r"""<!DOCTYPE html>
         td { padding: 9px 8px; border-bottom: 1px solid #e2e8f0; text-align: center; font-weight: 700; }
         .badge-up { background: #dcfce7; color: #15803d; padding: 3px 8px; border-radius: 4px; font-weight: 900; }
         .badge-dn { background: #fee2e2; color: #b91c1c; padding: 3px 8px; border-radius: 4px; font-weight: 900; }
+        @media (max-width: 768px) {
+            body { padding: 8px; overflow-x: auto; }
+            .top-bar { flex-direction: column; align-items: flex-start; gap: 8px; padding: 10px; }
+            .stats-grid { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+            table { display: block; overflow-x: auto; white-space: nowrap; }
+        }
     </style>
 </head>
 <body>
@@ -1524,7 +1561,7 @@ BACKTEST_HTML = r"""<!DOCTYPE html>
             <h2 style="color:#0369a1; font-size:18px;">📅 HARI 47-70 STRATEGY — 30-DAY ZONE + RETEST/CLOSE BACKTEST</h2>
             <p style="font-size:12.5px; color:#475569; margin-top:2px;">Green Zone Uptrend: Entry 70, SL 47, Target +77 | Red Zone Downtrend: Entry 47, SL 70, Target -77</p>
         </div>
-        <div style="display:flex; gap:8px;">
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
             <a href="/scanner" class="btn-back" style="background:#ef4444;">🔥 Trade Desk</a>
             <a href="/replay" class="btn-back" style="background:#0369a1;">🎬 Replay</a>
             <a href="/oi" class="btn-back" style="background:#16a34a;">📊 OI Radar</a>
@@ -1593,6 +1630,14 @@ SCANNER_HTML = r"""<!DOCTYPE html>
         .run-card { background: #ecfdf5; border: 1.5px solid #10b981; border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; }
         .hit-row-ok { color: #15803d; font-weight: 900; }
         .hit-row-sl { color: #dc2626; font-weight: 900; }
+        @media (max-width: 768px) {
+            body { padding: 6px; height: auto; }
+            .top-bar { flex-direction: column; align-items: flex-start; gap: 8px; padding: 10px; }
+            .grid-top { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+            .main-cols { grid-template-columns: 1fr; gap: 10px; }
+            .card { overflow-x: auto; }
+            table { min-width: 520px; }
+        }
     </style>
 </head>
 <body>
@@ -1601,7 +1646,7 @@ SCANNER_HTML = r"""<!DOCTYPE html>
             <h2 style="font-size:17px; color:#0369a1;">🔥 HARI 47-70 — LIVE TRADE DESK (SYNC + PRE-ALERT + OI + RUNNING TRADES)</h2>
             <p style="font-size:11.5px; color:#475569;" id="deskClock">IST: --:--:-- | Golden Windows: 09:45–11:30 & 12:30–13:15</p>
         </div>
-        <div style="display:flex; gap:6px;">
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
             <button id="btnGolden" class="btn btn-gt-on" onclick="toggleGolden()">⏰ Golden Filter: ON</button>
             <button class="btn" style="background:#ef4444;" onclick="resetAllTrades()">🔓 Clear Running</button>
             <a href="/" class="btn">⬅️ 3-Charts</a>
