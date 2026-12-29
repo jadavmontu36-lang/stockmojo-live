@@ -95,6 +95,7 @@ CACHE_STORE = {
     "market_data": None,
     "market_time": 0,
     "last_spot": 25855.45,
+    "last_ws_tick_time": 0,
     "live_opt_cache": {},
     "oi_baseline": {},
     "oi_baseline_date": "",
@@ -223,11 +224,14 @@ def fetch_live_nfo_quotes(token_infos):
                 tok = str(row.get("symbolToken") or "").strip()
                 ltp_val = float(row.get("ltp") or 0.0)
                 oi_val = int(row.get("opnInterest") or 0)
-                if tok and ltp_val > 0:
-                    if tok not in CACHE_STORE["oi_baseline"] and oi_val > 0:
-                        CACHE_STORE["oi_baseline"][tok] = oi_val
-                    oi_chg = oi_val - CACHE_STORE["oi_baseline"].get(tok, oi_val)
-                    results[tok] = {"ltp": ltp_val, "oi": oi_val, "oi_chg": oi_chg}
+                if tok:
+                    prev = CACHE_STORE["live_opt_cache"].get(tok, {})
+                    final_ltp = ltp_val if ltp_val > 0 else float(prev.get("ltp") or 0.0)
+                    final_oi = oi_val if oi_val > 0 else int(prev.get("oi") or 0)
+                    if tok not in CACHE_STORE["oi_baseline"] and final_oi > 0:
+                        CACHE_STORE["oi_baseline"][tok] = final_oi
+                    oi_chg = final_oi - CACHE_STORE["oi_baseline"].get(tok, final_oi)
+                    results[tok] = {"ltp": final_ltp, "oi": final_oi, "oi_chg": oi_chg}
                     CACHE_STORE["live_opt_cache"][tok] = results[tok]
     except Exception as e:
         print("getMarketData error:", e)
@@ -302,7 +306,7 @@ def get_fast_option_candles(token, interval_str="FIVE_MINUTE"):
     now = time.time()
     cache_key = f"{token}_{interval_str}"
     cached = CACHE_STORE["opt_candle_cache"].get(cache_key)
-    if cached and (now - cached["time"]) < 6.0:
+    if cached and (now - cached["time"]) < 4.0:
         return cached["data"]
 
     ist_now = get_current_ist_time()
@@ -497,13 +501,10 @@ def evaluate_47_70_engine(spot, spot_ema_val, atm_strike, chain):
         lvl_70 = b + 70.0
         tgt_147 = b + 147.0
         sync_ok = (spot_brk_70 and ltp > lvl_70) if side == "CE" else (spot_brk_47 and ltp > lvl_70)
-        # Priority 1: Spot + Strike SYNC & moving from 70 towards 147
         if sync_ok and lvl_70 < ltp < tgt_147:
             return (3, -abs(ltp - (lvl_70 + 15.0)))
-        # Priority 2: Strike already broke 70 and moving clean towards 147
         if lvl_70 < ltp < tgt_147:
             return (2, -abs(ltp - (lvl_70 + 15.0)))
-        # Priority 3: Inside 47-70 box (ready for breakout)
         if (b + 47.0) <= ltp <= lvl_70:
             return (1, -abs(ltp - lvl_70))
         return (0, -abs(r["strike"] - atm_strike))
@@ -644,7 +645,8 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
 
     ensure_angel_login()
     spot = CACHE_STORE["last_spot"]
-    if not WS_CONNECTED:
+    # Always fallback to fresh HTTP Spot quote if WS hasn't ticked in the last 3 seconds
+    if (not WS_CONNECTED) or (now - CACHE_STORE.get("last_ws_tick_time", 0)) > 3.0:
         try:
             res = smartApi.ltpData("NSE", "Nifty 50", "99926000")
             if res and isinstance(res, dict) and res.get("data") and res["data"].get("ltp"):
@@ -675,10 +677,11 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
         if "PE" in token_map.get(s, {}):
             token_infos.append(token_map[s]["PE"])
 
-    # Start Angel One SmartWebSocketV2 for live tick stream
+    # Keep Angel One SmartWebSocketV2 alive for tick stream
     ensure_ws_running([x["token"] for x in token_infos if x.get("token")])
 
-    live_quotes = fetch_live_nfo_quotes(token_infos) if not WS_CONNECTED else {}
+    # Always fetch fresh NFO quotes (FULL mode) so Open Interest (OI) percentages update dynamically!
+    live_quotes = fetch_live_nfo_quotes(token_infos)
 
     chain = []
     for s in strikes:
@@ -864,12 +867,14 @@ def start_angel_websocket(tokens_list):
                 oi_raw = message.get("open_interest", 0)
                 if tok and ltp_raw:
                     ltp = float(ltp_raw) / 100.0
-                    LIVE_TICKS[tok] = {"ltp": ltp, "oi": int(oi_raw or 0), "ts": time.time()}
+                    now_ts = time.time()
+                    CACHE_STORE["last_ws_tick_time"] = now_ts
+                    LIVE_TICKS[tok] = {"ltp": ltp, "oi": int(oi_raw or 0), "ts": now_ts}
                     if tok == "99926000":
                         CACHE_STORE["last_spot"] = ltp
                     else:
                         prev = CACHE_STORE["live_opt_cache"].get(tok, {})
-                        oi_val = int(oi_raw or prev.get("oi", 0))
+                        oi_val = int(oi_raw) if int(oi_raw or 0) > 0 else int(prev.get("oi", 0))
                         if tok not in CACHE_STORE["oi_baseline"] and oi_val > 0:
                             CACHE_STORE["oi_baseline"][tok] = oi_val
                         oi_chg = oi_val - CACHE_STORE["oi_baseline"].get(tok, oi_val)
@@ -1438,6 +1443,28 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
         fsSpot.chart.timeScale().subscribeVisibleLogicalRangeChange(scheduleSmoothOverlay);
         fsCe.chart.timeScale().subscribeVisibleLogicalRangeChange(scheduleSmoothOverlay);
         fsPe.chart.timeScale().subscribeVisibleLogicalRangeChange(scheduleSmoothOverlay);
+        function connectReplayWS() {
+            const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+            const ws = new WebSocket(proto + location.host + '/ws/live');
+            ws.onmessage = (evt) => {
+                try {
+                    const msg = JSON.parse(evt.data);
+                    if (msg.spot && !isReplayMode) {
+                        document.getElementById('fsSpotBadge').innerText = `NIFTY 50: ₹${msg.spot.toFixed(2)} ${msg.ws_live ? '🟢' : ''}`;
+                        if (fullPayload && fullPayload.candles && fullPayload.candles.length) {
+                            const lastC = fullPayload.candles[fullPayload.candles.length - 1];
+                            lastC.close = msg.spot;
+                            if (msg.spot > lastC.high) lastC.high = msg.spot;
+                            if (msg.spot < lastC.low) lastC.low = msg.spot;
+                            fsSpot.candleSeries.update({ time: lastC.time, open: lastC.open, high: lastC.high, low: lastC.low, close: lastC.close });
+                            fsSpot.lastPrice = msg.spot;
+                        }
+                    }
+                } catch (e) {}
+            };
+            ws.onclose = () => setTimeout(connectReplayWS, 2000);
+        }
+        connectReplayWS();
         function toggleReplayMode() { isReplayMode = !isReplayMode; const b = document.getElementById('btnReplayToggle'), c = document.getElementById('replayControls'), h = document.getElementById('replayHint'); if (isReplayMode) { if (!fullPayload || !fullPayload.candles || !fullPayload.candles.length) { isReplayMode = false; return; } b.classList.add('active'); b.innerText = '✖ Exit Replay'; c.style.display = 'flex'; h.style.display = 'none'; const tot = fullPayload.candles.length, sl = document.getElementById('replaySlider'); sl.min = Math.max(1, tot - 80); sl.max = tot; replayIndex = parseInt(sl.min, 10); sl.value = replayIndex; applyReplayFrame(); } else { stopReplayPlay(); b.classList.remove('active'); b.innerText = '⏪ Replay OI'; c.style.display = 'none'; h.style.display = 'inline'; lastRenderKey = ""; loadFullScreenData(true, 'ALL'); } }
         function stopReplayPlay() { isReplayPlaying = false; if (replayTimer) { clearInterval(replayTimer); replayTimer = null; } document.getElementById('btnReplayPlay').innerText = '▶ Play'; }
         function toggleReplayPlay() { if (!isReplayMode) return; if (isReplayPlaying) { stopReplayPlay(); return; } isReplayPlaying = true; document.getElementById('btnReplayPlay').innerText = '⏸ Pause'; replayTimer = setInterval(() => { if (replayIndex < fullPayload.candles.length) { replayIndex++; document.getElementById('replaySlider').value = replayIndex; applyReplayFrame(); } else stopReplayPlay(); }, parseInt(document.getElementById('replaySpeed').value, 10) || 500); }
@@ -1454,7 +1481,9 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
                 document.getElementById('fs_lbl_ce').innerText = `CALL: ${d.active_ce} CE • ${d.levels.ce.status}`;
                 document.getElementById('fs_lbl_pe').innerText = `PUT: ${d.active_pe} PE • ${d.levels.pe.status}`;
                 const lsc = d.candles && d.candles.length ? d.candles[d.candles.length - 1] : null;
-                const nk = `${tf}_${d.active_ce}_${d.active_pe}_${lsc ? lsc.time : 0}_${lsc ? lsc.close : 0}_${d.candles ? d.candles.length : 0}`;
+                const lce = d.ce_candles && d.ce_candles.length ? d.ce_candles[d.ce_candles.length - 1] : null;
+                const lpe = d.pe_candles && d.pe_candles.length ? d.pe_candles[d.pe_candles.length - 1] : null;
+                const nk = `${tf}_${d.active_ce}_${d.active_pe}_${lsc ? lsc.time : 0}_${lsc ? lsc.close : 0}_${lce ? lce.close : 0}_${lpe ? lpe.close : 0}`;
                 if (fit || nk !== lastRenderKey) { lastRenderKey = nk; renderChart(fsSpot, d.candles, d.spot_ema9, d.day_segments.spot, sLines, 0); renderChart(fsCe, d.ce_candles, d.ce_ema9, d.day_segments.ce, cLines, d.levels.ce.target); renderChart(fsPe, d.pe_candles, d.pe_ema9, d.day_segments.pe, pLines, d.levels.pe.target); }
                 if (fit) { if (fitTarget === 'ALL') { const t = d.candles ? d.candles.length : 0; t > 85 ? fsSpot.chart.timeScale().setVisibleLogicalRange({ from: t - 85, to: t + 6 }) : fsSpot.chart.timeScale().fitContent(); } if (fitTarget === 'ALL' || fitTarget === 'CE') fsCe.chart.timeScale().fitContent(); if (fitTarget === 'ALL' || fitTarget === 'PE') fsPe.chart.timeScale().fitContent(); }
                 scheduleSmoothOverlay();
