@@ -926,6 +926,7 @@ async def websocket_live_endpoint(websocket: WebSocket):
                 "running_trades": STRATEGY_STATE["running_trades"],
                 "pre_alerts": STRATEGY_STATE["pre_alerts"],
                 "slab_strikes": STRATEGY_STATE["slab_strikes"],
+                "hit_history": STRATEGY_STATE["hit_history"][:20],
                 "ist_clock": get_current_ist_time().strftime("%H:%M:%S")
             }
             await websocket.send_json(payload)
@@ -1013,7 +1014,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
         .mini-tbl { width: 100%; border-collapse: collapse; font-size: 11.5px; text-align: center; background: #ffffff; }
         .mini-tbl th { background: #e2e8f0; color: #334155; padding: 4px; font-size: 10.5px; font-weight: 800; }
         .mini-tbl td { padding: 5px 3px; border-bottom: 1px solid #e2e8f0; font-weight: 800; }
-        .alert-box { height: 225px; background: #eff6ff; border-bottom: 1.5px solid #93c5fd; padding: 8px 10px; overflow-y: auto; }
+        .alert-box { height: 195px; background: #eff6ff; border-bottom: 1.5px solid #93c5fd; padding: 8px 10px; overflow-y: auto; }
         .alert-hdr { font-size: 12.5px; font-weight: 900; color: #1d4ed8; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; }
         .alert-item { padding: 7px 9px; margin-bottom: 6px; border-radius: 6px; background: #ffffff; border: 1px solid #bfdbfe; border-left: 4px solid #0284c7; font-size: 13.5px; font-weight: 700; line-height: 1.45; white-space: pre-line; color: #0f172a; }
         .chain-header { padding: 6px 10px; background: #f1f5f9; font-size: 11.5px; font-weight: 800; color: #0369a1; display: flex; justify-content: space-between; border-bottom: 1px solid #cbd5e1; }
@@ -1080,6 +1081,9 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
             <div class="dash-47-70">
                 <div class="dash-title"><span>📊 47-70 LIVE RADAR (47–350 RANGE)</span><span id="hitCountBadge" style="color:#047857;">HIT: 0</span></div>
                 <table class="mini-tbl"><thead><tr><th>INSTRUMENT</th><th>47 (SL)</th><th>70 (BUY)</th><th>TARGET</th><th>STATUS</th></tr></thead><tbody id="radarBody"></tbody></table>
+                <div id="termHitHistory" style="margin-top:6px; font-size:11px; max-height:78px; overflow-y:auto; background:#ffffff; border:1px solid #cbd5e1; border-radius:4px; padding:3px;">
+                    <div style="color:#94a3b8;text-align:center;padding:3px;">હજુ સુધી કોઈ 70→147 Target Hit થયો નથી.</div>
+                </div>
             </div>
             <div class="alert-box">
                 <div class="alert-hdr"><span>📲 LIVE TELEGRAM & TRADE ALERTS</span><span style="font-size:10.5px; color:#0369a1; background:#dbeafe; padding:2px 6px; border-radius:4px;">TREND AUTO-DECIDE</span></div>
@@ -1158,6 +1162,13 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
             }
             updateLiveCandleTimers();
         }
+        function renderHitBox(hits) {
+            hits = hits || [];
+            document.getElementById('hitCountBadge').innerText = `HIT: ${hits.length}`;
+            document.getElementById('termHitHistory').innerHTML = hits.length
+                ? hits.map(h => `<div style="display:flex;justify-content:space-between;padding:2px 4px;border-bottom:1px solid #e2e8f0;font-weight:800;color:${h.result.includes('HIT ✅') ? '#15803d' : '#dc2626'};"><span>${h.strike} (${h.slab})</span><span>${h.entry}→${h.exit}</span><span>${h.result}</span></div>`).join('')
+                : '<div style="color:#94a3b8;text-align:center;padding:3px;">હજુ સુધી કોઈ 70→147 Target Hit થયો નથી.</div>';
+        }
         function clickCE(s) { selectedCE = s; fetchTerminal(true, 'CE'); }
         function clickPE(s) { selectedPE = s; fetchTerminal(true, 'PE'); }
         function autoSelectATM() { selectedCE = 0; selectedPE = 0; fetchTerminal(true, 'ALL'); }
@@ -1172,6 +1183,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                     if (msg.spot) {
                         document.getElementById('spotBadge').innerText = `NIFTY 50: ₹${msg.spot.toFixed(2)} ${msg.ws_live ? '🟢' : ''}`;
                     }
+                    if (msg.hit_history) renderHitBox(msg.hit_history);
                 } catch (e) {}
             };
             ws.onclose = () => setTimeout(connectLiveWS, 2000);
@@ -1203,7 +1215,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                 }
                 document.getElementById('radarBody').innerHTML = `<tr><td style="color:#b45309;">SPOT</td><td style="color:#ea580c;">${d.levels.spot_47}</td><td style="color:#15803d;">${d.levels.spot_70}</td><td>--</td><td style="color:#0369a1;font-size:10.5px;">${d.levels.spot_status}</td></tr><tr><td style="color:#047857;">${d.active_ce} CE</td><td style="color:#dc2626;">${d.levels.ce.sl}</td><td style="color:#15803d;">${d.levels.ce.lvl_70}</td><td style="color:#0284c7;">${d.levels.ce.target}</td><td style="font-size:10.5px;">${d.levels.ce.status}</td></tr><tr><td style="color:#be123c;">${d.active_pe} PE</td><td style="color:#dc2626;">${d.levels.pe.sl}</td><td style="color:#15803d;">${d.levels.pe.lvl_70}</td><td style="color:#0284c7;">${d.levels.pe.target}</td><td style="font-size:10.5px;">${d.levels.pe.status}</td></tr>`;
                 document.getElementById('chainBody').innerHTML = d.chain.map(r => `<tr class="${r.is_atm ? 'atm-row' : ''}"><td class="ce-cell ${r.strike === d.active_ce ? 'active-ce-cell' : ''}" onclick="clickCE(${r.strike})" style="color:#64748b;">${r.oi_ce_str}</td><td class="ce-cell ${r.strike === d.active_ce ? 'active-ce-cell' : ''}" onclick="clickCE(${r.strike})" style="color:#047857;font-weight:800;"><span class="${r.in_47_350_ce ? 'in-range-badge' : ''}">₹${r.ltp_ce.toFixed(2)}</span></td><td style="background:#f1f5f9;font-weight:900;">${r.strike}</td><td class="pe-cell ${r.strike === d.active_pe ? 'active-pe-cell' : ''}" onclick="clickPE(${r.strike})" style="color:#be123c;font-weight:800;"><span class="${r.in_47_350_pe ? 'in-range-badge' : ''}">₹${r.ltp_pe.toFixed(2)}</span></td><td class="pe-cell ${r.strike === d.active_pe ? 'active-pe-cell' : ''}" onclick="clickPE(${r.strike})" style="color:#64748b;">${r.oi_pe_str}</td></tr>`).join('');
-                document.getElementById('hitCountBadge').innerText = `HIT: ${d.hit_history.length}`;
+                renderHitBox(d.hit_history);
                 if (d.alert_logs && d.alert_logs.length) document.getElementById('alertLogList').innerHTML = d.alert_logs.map(a => `<div class="alert-item"><b style="color:#b45309;">[${a.time}]</b> ${a.msg}</div>`).join('');
             } catch (e) {}
         }
@@ -1213,7 +1225,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
 </html>
 """
 
-# ==================== 9. PAGE 2: /oi (OI RADAR & CONFIRMATION) ====================
+# ==================== 9. PAGE 2: /oi (OI RADAR & CONFIRMATION WITH CE% / PE%) ====================
 OI_PAGE_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
@@ -1229,7 +1241,7 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
         .stat-card { background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 8px; padding: 12px; text-align: center; }
         .stat-lbl { font-size: 11px; color: #64748b; font-weight: 800; }
         .stat-val { font-size: 19px; font-weight: 900; margin-top: 4px; }
-        .main-grid { display: grid; grid-template-columns: 1.2fr 1fr; gap: 14px; margin-bottom: 14px; }
+        .main-grid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 14px; margin-bottom: 14px; }
         .card { background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 8px; padding: 12px; }
         .card-title { font-size: 13.5px; font-weight: 900; color: #0369a1; margin-bottom: 10px; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; display: flex; justify-content: space-between; }
         table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
@@ -1252,14 +1264,14 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
             .stats-grid { grid-template-columns: repeat(2, 1fr); gap: 8px; }
             .main-grid { grid-template-columns: 1fr; gap: 10px; }
             .card { overflow-x: auto; }
-            table { min-width: 520px; }
+            table { min-width: 560px; }
         }
     </style>
 </head>
 <body>
     <div class="top-bar">
         <div>
-            <h2 style="color:#0369a1; font-size:18px;">📊 HARI 47-70 — LIVE OI, OI CHANGE & BREAKOUT CONFIRMATION RADAR</h2>
+            <h2 style="color:#0369a1; font-size:18px;">📊 HARI 47-70 — LIVE OI, OI %, OI CHANGE & BREAKOUT RADAR</h2>
             <p style="font-size:12px; color:#64748b; margin-top:2px;" id="subInfo">Loading live Angel One Option Interest data...</p>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
@@ -1277,7 +1289,25 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
         <div class="stat-card"><div class="stat-lbl">47 / 70 LEVELS</div><div class="stat-val" style="color:#b45309;" id="oi4770">--</div></div>
     </div>
     <div class="main-grid">
-        <div class="card"><div class="card-title"><span>STRIKE-WISE TOTAL OI & OI CHANGE</span><span style="font-size:11px; color:#64748b;">Red = Call | Green = Put</span></div><table><thead><tr><th style="color:#dc2626;">CE OI CHG</th><th style="color:#dc2626;">TOTAL CE OI</th><th>CE LTP</th><th>STRIKE</th><th>PE LTP</th><th style="color:#16a34a;">TOTAL PE OI</th><th style="color:#16a34a;">PE OI CHG</th></tr></thead><tbody id="oiTableBody"></tbody></table></div>
+        <div class="card">
+            <div class="card-title"><span>STRIKE-WISE TOTAL OI, CE % / PE % & OI CHANGE</span><span style="font-size:11px; color:#64748b;">Red = Call | Green = Put</span></div>
+            <table>
+                <thead>
+                    <tr>
+                        <th style="color:#dc2626;">CE OI CHG</th>
+                        <th style="color:#dc2626;">TOTAL CE OI</th>
+                        <th style="color:#dc2626;">CE %</th>
+                        <th>CE LTP</th>
+                        <th>STRIKE</th>
+                        <th>PE LTP</th>
+                        <th style="color:#16a34a;">PE %</th>
+                        <th style="color:#16a34a;">TOTAL PE OI</th>
+                        <th style="color:#16a34a;">PE OI CHG</th>
+                    </tr>
+                </thead>
+                <tbody id="oiTableBody"></tbody>
+            </table>
+        </div>
         <div class="card"><div class="card-title"><span>📊 STANDING OI BAR CHART</span><span style="font-size:11px; color:#64748b;">■ Call OI &nbsp; <span style="color:#10b981;">■ Put OI</span></span></div><div class="bar-chart-wrap" id="oiBarChart"></div><div style="margin-top:26px; font-size:12px; color:#475569; text-align:center; font-weight:800;" id="srInfo">Support: -- | Resistance: --</div></div>
     </div>
     <div class="advice-box" id="adviceBox"><div class="advice-hdr"><span>💡 47-70 OI કન્ફર્મેશન અને સલાહ બોક્સ</span><span class="signal-pill" id="signalPill" style="background:#64748b;">SCANNING...</span></div><div class="advice-body" id="adviceText">લાઈવ OI ડેટાનું વિશ્લેષણ થઈ રહ્યું છે...</div></div>
@@ -1292,7 +1322,22 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
                 document.getElementById('oiPcr').innerText = s.pcr;
                 document.getElementById('oi4770').innerText = `${s.lvl_47} / ${s.lvl_70}`;
                 document.getElementById('srInfo').innerText = `🟢 સપોર્ટ: ${s.max_pe_strike} | 🔴 રઝિસ્ટન્સ: ${s.max_ce_strike}`;
-                document.getElementById('oiTableBody').innerHTML = chain.map(r => `<tr class="${r.is_atm ? 'atm-row' : ''}"><td style="color:#dc2626;">${r.oi_chg_ce_str}</td><td style="color:#b91c1c;"><b>${r.oi_ce_str}</b></td><td>₹${r.ltp_ce.toFixed(1)}</td><td style="background:#f1f5f9;font-weight:900;">${r.strike}</td><td>₹${r.ltp_pe.toFixed(1)}</td><td style="color:#15803d;"><b>${r.oi_pe_str}</b></td><td style="color:#16a34a;">${r.oi_chg_pe_str}</td></tr>`).join('');
+                document.getElementById('oiTableBody').innerHTML = chain.map(r => {
+                    const totOi = r.oi_ce + r.oi_pe;
+                    const cePct = totOi > 0 ? Math.round((r.oi_ce / totOi) * 100) : 0;
+                    const pePct = totOi > 0 ? (100 - cePct) : 0;
+                    return `<tr class="${r.is_atm ? 'atm-row' : ''}">
+                        <td style="color:#dc2626;">${r.oi_chg_ce_str}</td>
+                        <td style="color:#b91c1c;"><b>${r.oi_ce_str}</b></td>
+                        <td style="color:#dc2626;font-weight:900;">${cePct}%</td>
+                        <td>₹${r.ltp_ce.toFixed(1)}</td>
+                        <td style="background:#f1f5f9;font-weight:900;">${r.strike}</td>
+                        <td>₹${r.ltp_pe.toFixed(1)}</td>
+                        <td style="color:#16a34a;font-weight:900;">${pePct}%</td>
+                        <td style="color:#15803d;"><b>${r.oi_pe_str}</b></td>
+                        <td style="color:#16a34a;">${r.oi_chg_pe_str}</td>
+                    </tr>`;
+                }).join('');
                 const focus = chain.filter(r => Math.abs(r.strike - d.atm_strike) <= 200); let maxOi = 1;
                 focus.forEach(r => { if (r.oi_ce > maxOi) maxOi = r.oi_ce; if (r.oi_pe > maxOi) maxOi = r.oi_pe; });
                 document.getElementById('oiBarChart').innerHTML = focus.map(r => `<div class="bar-group"><div class="bars-pair"><div class="v-bar-ce" style="height:${Math.round((r.oi_ce/maxOi)*100)}%;"></div><div class="v-bar-pe" style="height:${Math.round((r.oi_pe/maxOi)*100)}%;"></div></div><div class="bar-strike">${r.strike}</div></div>`).join('');
@@ -1673,7 +1718,7 @@ SCANNER_HTML = r"""<!DOCTYPE html>
                 <div id="runningBox"><div style="color:#64748b; font-size:12.5px;">અત્યારે કોઈ ચાલુ ટ્રેડ નથી.</div></div>
             </div>
             <div class="card">
-                <div class="card-hdr"><span>🏆 TODAY TARGET HIT / SL HISTORY</span><span id="hitBadge" style="color:#15803d; font-size:11px;">0 Trades</span></div>
+                <div class="card-hdr"><span>🏆 TODAY TARGET HIT / SL HISTORY (70→147)</span><span id="hitBadge" style="color:#15803d; font-size:11px;">0 Trades</span></div>
                 <table><thead><tr><th>TIME</th><th>STRIKE</th><th>SLAB</th><th>ENTRY→EXIT</th><th>PTS</th><th>RESULT</th></tr></thead><tbody id="hitBody"><tr><td colspan="6" style="color:#94a3b8;">હજુ સુધી કોઈ ટાર્ગેટ/SL હિટ થયો નથી.</td></tr></tbody></table>
             </div>
         </div>
@@ -1681,12 +1726,16 @@ SCANNER_HTML = r"""<!DOCTYPE html>
     <script>
         async function toggleGolden() { await fetch('/api/toggle_golden_time', { method: 'POST' }); loadDesk(); }
         async function resetAllTrades() { await fetch('/api/reset_lock', { method: 'POST' }); loadDesk(); }
-        function renderSlabsAndRunning(preAlerts, slabStrikes, runningTrades) {
+        function renderSlabsAndRunning(preAlerts, slabStrikes, runningTrades, hitHistory) {
             const preBox = document.getElementById('preAlertBox');
             if (preAlerts && preAlerts.length) { preBox.style.display = 'block'; preBox.innerHTML = preAlerts.map(p => `<div>${p.msg} (LTP: ₹${p.ltp})</div>`).join(''); } else preBox.style.display = 'none';
             document.getElementById('slabBody').innerHTML = (slabStrikes || []).map(r => `<tr><td style="color:${r.side === 'CE' ? '#047857' : '#be123c'};font-weight:900;">${r.strike} ${r.side}</td><td><b>₹${r.ltp}</b></td><td style="color:#dc2626;">${r.lvl_47}</td><td style="color:#15803d;">${r.lvl_70}</td><td style="color:#0284c7;"><b>${r.target}</b></td><td>${r.slab}</td><td style="font-size:11px;color:#475569;">${r.oi_str} (${r.oi_chg_str})</td><td><span class="${r.sync_ok ? 'pill-sync' : (r.above_70 ? 'pill-nosync' : 'pill-wait')}">${r.sync_label}</span></td></tr>`).join('') || '<tr><td colspan="8">47–350 રેન્જમાં કોઈ સ્ટ્રાઈક નથી.</td></tr>';
             const rBox = document.getElementById('runningBox');
             rBox.innerHTML = (runningTrades && runningTrades.length) ? runningTrades.map(t => `<div class="run-card"><div><div style="font-weight:900;font-size:13.5px;">${t.strike} ${t.side} <span style="color:#0369a1;">(${t.slab})</span></div><div style="font-size:11.5px;color:#475569;">Entry: ₹${t.entry} | SL: ${t.sl} | TGT: ${t.target} | Time: ${t.time}</div></div><div style="text-align:right;"><div style="font-size:15px;font-weight:900;color:${t.pnl >= 0 ? '#15803d' : '#dc2626'};">${t.pnl >= 0 ? '+' : ''}${t.pnl} pts</div><div style="font-size:11px;font-weight:800;">LTP: ₹${t.ltp} (બાકી: ${t.rem_pts})</div></div></div>`).join('') : '<div style="color:#64748b; font-size:12.5px;">અત્યારે કોઈ ચાલુ (Running) ટ્રેડ નથી.</div>';
+            if (hitHistory) {
+                document.getElementById('hitBadge').innerText = `${hitHistory.length} Trades`;
+                if (hitHistory.length) document.getElementById('hitBody').innerHTML = hitHistory.map(h => `<tr><td>${h.time}</td><td><b>${h.strike}</b></td><td>${h.slab}</td><td>${h.entry}→${h.exit}</td><td class="${h.result.includes('HIT ✅') ? 'hit-row-ok' : 'hit-row-sl'}">${h.pts >= 0 ? '+' : ''}${h.pts}</td><td class="${h.result.includes('HIT ✅') ? 'hit-row-ok' : 'hit-row-sl'}">${h.result}</td></tr>`).join('');
+            }
         }
         function connectDeskWS() {
             const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
@@ -1696,7 +1745,7 @@ SCANNER_HTML = r"""<!DOCTYPE html>
                     const msg = JSON.parse(evt.data);
                     if (msg.spot) document.getElementById('dSpot').innerText = `₹${msg.spot.toFixed(2)} ${msg.ws_live ? '🟢' : ''}`;
                     document.getElementById('wsBadge').innerText = msg.ws_live ? '⚡ Angel WS LIVE (0.5s)' : 'Sync = Spot + Strike બંને કન્ફર્મ';
-                    renderSlabsAndRunning(msg.pre_alerts, msg.slab_strikes, msg.running_trades);
+                    renderSlabsAndRunning(msg.pre_alerts, msg.slab_strikes, msg.running_trades, msg.hit_history);
                 } catch (e) {}
             };
             ws.onclose = () => setTimeout(connectDeskWS, 2000);
@@ -1714,9 +1763,7 @@ SCANNER_HTML = r"""<!DOCTYPE html>
                 document.getElementById('dPcr').innerText = `${d.oi_summary.pcr} • ${d.oi_summary.signal.split(' ')[0]}`;
                 document.getElementById('dPcr').style.color = d.oi_summary.bias_color;
                 document.getElementById('dCounts').innerText = `${(d.running_trades || []).length} / ${(d.hit_history || []).length}`;
-                renderSlabsAndRunning(d.pre_alerts, d.slab_strikes, d.running_trades);
-                const hits = d.hit_history || []; document.getElementById('hitBadge').innerText = `${hits.length} Trades`;
-                if (hits.length) document.getElementById('hitBody').innerHTML = hits.map(h => `<tr><td>${h.time}</td><td><b>${h.strike}</b></td><td>${h.slab}</td><td>${h.entry}→${h.exit}</td><td class="${h.result.includes('HIT ✅') ? 'hit-row-ok' : 'hit-row-sl'}">${h.pts >= 0 ? '+' : ''}${h.pts}</td><td class="${h.result.includes('HIT ✅') ? 'hit-row-ok' : 'hit-row-sl'}">${h.result}</td></tr>`).join('');
+                renderSlabsAndRunning(d.pre_alerts, d.slab_strikes, d.running_trades, d.hit_history);
             } catch (e) {}
         }
         loadDesk(); setInterval(loadDesk, 1000);
