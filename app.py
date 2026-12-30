@@ -634,15 +634,16 @@ def get_fast_scanner():
             "running_trades": STRATEGY_STATE["running_trades"],
             "hit_history": STRATEGY_STATE["hit_history"][:20]
         }
-    return get_market_data(tf="5m")
+    return get_market_data(tf="5m", _from_bg=True)
 
 @app.get("/api/market_data")
-def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 0, selected_pe_strike: int = 0):
-    now = time.time()
-    is_default_req = (selected_ce_strike == 0 and selected_pe_strike == 0 and not expiry and tf == "5m")
-    if is_default_req and CACHE_STORE["market_data"] and (now - CACHE_STORE["market_time"]) < 1.5:
-        return CACHE_STORE["market_data"]
+def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 0, selected_pe_strike: int = 0, _from_bg: bool = False):
+    # 10+ users support: browsers always read cached data without hitting Angel One API directly
+    if (not _from_bg) and selected_ce_strike == 0 and selected_pe_strike == 0 and not expiry and tf == "5m":
+        if CACHE_STORE["market_data"]:
+            return CACHE_STORE["market_data"]
 
+    now = time.time()
     ensure_angel_login()
     spot = CACHE_STORE["last_spot"]
     if (not WS_CONNECTED) or (now - CACHE_STORE.get("last_ws_tick_time", 0)) > 3.0:
@@ -761,7 +762,7 @@ def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 
         },
         "alert_logs": STRATEGY_STATE["alert_logs"][:12]
     }
-    if is_default_req:
+    if selected_ce_strike == 0 and selected_pe_strike == 0 and not expiry and tf == "5m":
         CACHE_STORE["market_data"] = result
         CACHE_STORE["market_time"] = now
     return result
@@ -949,8 +950,11 @@ def _background_market_scanner():
                 STRATEGY_STATE["spot_last_alert_key"] = ""
                 STRATEGY_STATE["locked_ce_strike"] = 0
                 STRATEGY_STATE["locked_pe_strike"] = 0
+            # Single background thread fetches from Angel One so 10+ users never conflict
             if ist_now.weekday() < 5 and (9 * 60 + 15) <= (ist_now.hour * 60 + ist_now.minute) <= (15 * 60 + 30):
-                get_market_data()
+                get_market_data(_from_bg=True)
+            elif not CACHE_STORE["market_data"]:
+                get_market_data(_from_bg=True)
         except Exception as e:
             print("Background Scanner Error:", e)
         time.sleep(1.5)
@@ -984,7 +988,7 @@ def test_telegram():
 TERMINAL_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
-    <title>Hari 47-70 Master Terminal (WebSocket Live + OI Bars)</title>
+    <title>Hari 47-70 Master Terminal (WebSocket Live + OI / OI CHG)</title>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
@@ -996,6 +1000,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
         .spot-badge { font-weight: 900; color: #047857; background: #ecfdf5; border: 1.5px solid #10b981; padding: 3px 10px; border-radius: 5px; font-size: 13px; }
         .btn-ctrl { background: #ffffff; color: #0f172a; border: 1px solid #94a3b8; padding: 4px 10px; border-radius: 5px; font-size: 11.5px; font-weight: 700; cursor: pointer; text-decoration: none; }
         .btn-ctrl:hover { background: #e0f2fe; border-color: #0284c7; color: #0369a1; }
+        .btn-ctrl.mode-on { background: #0f172a; color: #ffffff; border-color: #0f172a; }
         .workspace { flex: 1; display: flex; width: 100%; height: calc(100vh - 46px); }
         .charts-column { flex: 6.8; display: flex; flex-direction: column; gap: 2px; background: #cbd5e1; }
         .spot-card { flex: 5.2; position: relative; background: #ffffff; min-height: 240px; }
@@ -1003,10 +1008,13 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
         .opt-card { flex: 1; position: relative; background: #ffffff; }
         .chart-box { width: 100%; height: 100%; position: absolute; top: 0; left: 0; }
         .chart-lbl { position: absolute; top: 6px; left: 10px; font-size: 11.5px; font-weight: 800; z-index: 10; pointer-events: none; background: rgba(255,255,255,0.92); padding: 3px 8px; border-radius: 4px; border: 1px solid #cbd5e1; }
-        #spot_oi_overlay { position: absolute; top: 0; right: 68px; bottom: 24px; width: 190px; pointer-events: none; z-index: 6; overflow: hidden; }
+        #spot_oi_overlay { position: absolute; top: 0; right: 68px; bottom: 24px; width: 220px; pointer-events: none; z-index: 6; overflow: hidden; }
         .oi-bar-pair { position: absolute; right: 0; width: 100%; display: flex; flex-direction: column; align-items: flex-end; transform: translateY(-50%); gap: 1px; }
-        .oi-bar-ce { height: 7px; background: rgba(239, 68, 68, 0.72); border-radius: 2px 0 0 2px; }
-        .oi-bar-pe { height: 7px; background: rgba(16, 185, 129, 0.72); border-radius: 2px 0 0 2px; }
+        .oi-bar-row { display: flex; align-items: center; justify-content: flex-end; width: 100%; gap: 3px; }
+        .oi-pct-ce { font-size: 9px; font-weight: 900; color: #b91c1c; background: rgba(255,255,255,0.88); padding: 0 2px; border-radius: 2px; }
+        .oi-pct-pe { font-size: 9px; font-weight: 900; color: #047857; background: rgba(255,255,255,0.88); padding: 0 2px; border-radius: 2px; }
+        .oi-bar-ce { height: 7px; background: rgba(239, 68, 68, 0.78); border-radius: 2px 0 0 2px; }
+        .oi-bar-pe { height: 7px; background: rgba(16, 185, 129, 0.78); border-radius: 2px 0 0 2px; }
         .price-timer-tag { position: absolute; right: 4px; z-index: 15; background: #0f172a; color: #38bdf8; font-size: 10.5px; font-weight: 900; padding: 1px 5px; border-radius: 3px; pointer-events: none; font-variant-numeric: tabular-nums; border: 1px solid #38bdf8; }
         .right-panel { flex: 3.2; min-width: 400px; background: #ffffff; border-left: 1.5px solid #cbd5e1; display: flex; flex-direction: column; overflow: hidden; }
         .dash-47-70 { padding: 8px; background: #f8fafc; border-bottom: 1.5px solid #cbd5e1; }
@@ -1054,6 +1062,8 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
             </label>
         </div>
         <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+            <button id="btnModeOI" class="btn-ctrl mode-on" onclick="setOiBarMode('OI')">📊 OI</button>
+            <button id="btnModeOIChg" class="btn-ctrl" onclick="setOiBarMode('OI_CHG')">⚡ OI CHG</button>
             <a href="/scanner" class="btn-ctrl" style="background:#fee2e2; border-color:#ef4444; color:#b91c1c; font-weight:900;">🔥 Trade Desk</a>
             <a href="/replay" class="btn-ctrl" style="background:#e0f2fe; border-color:#0284c7; color:#0369a1; font-weight:900;">🎬 Replay</a>
             <a href="/oi" class="btn-ctrl" style="background:#dcfce7; border-color:#16a34a; color:#15803d; font-weight:900;">📊 OI Radar</a>
@@ -1108,15 +1118,44 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
         }
         const spotObj = createChartWithDailyLevels('chart_spot'), ceObj = createChartWithDailyLevels('chart_ce'), peObj = createChartWithDailyLevels('chart_pe');
         let sLatestLines = [], ceLatestLines = [], peLatestLines = [], selectedCE = 0, selectedPE = 0, expiryInitialized = false, latestChainData = [], lastRenderKey = "";
+        let oiBarMode = 'OI'; // 'OI' or 'OI_CHG'
+
+        function setOiBarMode(mode) {
+            oiBarMode = mode;
+            document.getElementById('btnModeOI').classList.toggle('mode-on', mode === 'OI');
+            document.getElementById('btnModeOIChg').classList.toggle('mode-on', mode === 'OI_CHG');
+            document.getElementById('lbl_spot').innerText = mode === 'OI_CHG'
+                ? 'NIFTY 50 SPOT • 47/70 LEVELS + LIVE OI CHANGE BARS'
+                : 'NIFTY 50 SPOT (30 DAYS) • 47/70 LEVELS + LIVE OI BARS';
+            renderSpotOIBarsOverlay();
+        }
+
         function renderSpotOIBarsOverlay() {
             const overlay = document.getElementById('spot_oi_overlay');
             if (!overlay || !latestChainData.length) return;
-            let maxOi = 1; latestChainData.forEach(r => { if (r.oi_ce > maxOi) maxOi = r.oi_ce; if (r.oi_pe > maxOi) maxOi = r.oi_pe; });
+            let maxVal = 1;
+            latestChainData.forEach(r => {
+                const vCe = (oiBarMode === 'OI_CHG') ? Math.abs(r.oi_chg_ce || 0) : (r.oi_ce || 0);
+                const vPe = (oiBarMode === 'OI_CHG') ? Math.abs(r.oi_chg_pe || 0) : (r.oi_pe || 0);
+                if (vCe > maxVal) maxVal = vCe;
+                if (vPe > maxVal) maxVal = vPe;
+            });
             const maxH = document.getElementById('chart_spot').clientHeight || 300;
             let html = '';
             latestChainData.forEach(r => {
                 const y = spotObj.candleSeries.priceToCoordinate(r.strike);
-                if (y !== null && y >= 10 && y <= maxH - 25) html += `<div class="oi-bar-pair" style="top:${y}px;"><div class="oi-bar-ce" style="width:${Math.round((r.oi_ce/maxOi)*100)}%;"></div><div class="oi-bar-pe" style="width:${Math.round((r.oi_pe/maxOi)*100)}%;"></div></div>`;
+                if (y !== null && y >= 10 && y <= maxH - 25) {
+                    const vCe = (oiBarMode === 'OI_CHG') ? Math.abs(r.oi_chg_ce || 0) : (r.oi_ce || 0);
+                    const vPe = (oiBarMode === 'OI_CHG') ? Math.abs(r.oi_chg_pe || 0) : (r.oi_pe || 0);
+                    const tot = vCe + vPe;
+                    const ceP = tot > 0 ? Math.round((vCe / tot) * 100) : 0;
+                    const peP = tot > 0 ? (100 - ceP) : 0;
+                    const lbl = (oiBarMode === 'OI_CHG') ? 'CHG' : '';
+                    html += `<div class="oi-bar-pair" style="top:${y}px;">
+                        <div class="oi-bar-row"><span class="oi-pct-ce">CE ${lbl} ${ceP}%</span><div class="oi-bar-ce" style="width:${Math.round((vCe/maxVal)*62)}%;"></div></div>
+                        <div class="oi-bar-row"><span class="oi-pct-pe">PE ${lbl} ${peP}%</span><div class="oi-bar-pe" style="width:${Math.round((vPe/maxVal)*62)}%;"></div></div>
+                    </div>`;
+                }
             });
             overlay.innerHTML = html;
         }
@@ -1368,7 +1407,7 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
 </html>
 """
 
-# ==================== 10. PAGE 3: /replay (FULL-SCREEN REPLAY + OI % + SUP/RES + OPTION CHAIN) ====================
+# ==================== 10. PAGE 3: /replay (FULL-SCREEN REPLAY + OI / OI CHG + SUP/RES) ====================
 REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
@@ -1407,7 +1446,7 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
         .active-pe-cell { outline: 2px solid #be123c; background: #fecdd3 !important; }
         .atm-row { background: #fef3c7 !important; font-weight: 900; border-top: 1.5px solid #f59e0b; border-bottom: 1.5px solid #f59e0b; }
         .in-range-badge { background: #dcfce7; border: 1px solid #86efac; border-radius: 4px; padding: 1px 4px; }
-        #fs_spot_oi_overlay { position: absolute; top: 0; right: 68px; bottom: 24px; width: 280px; pointer-events: none; z-index: 6; overflow: hidden; }
+        #fs_spot_oi_overlay { position: absolute; top: 0; right: 68px; bottom: 24px; width: 290px; pointer-events: none; z-index: 6; overflow: hidden; }
         .oi-bar-pair { position: absolute; right: 0; width: 100%; display: flex; flex-direction: column; align-items: flex-end; transform: translateY(-50%); gap: 2px; }
         .oi-bar-row { display: flex; align-items: center; justify-content: flex-end; width: 100%; gap: 4px; }
         .oi-pct-ce { font-size: 9.5px; font-weight: 900; color: #b91c1c; background: rgba(255,255,255,0.90); padding: 0 3px; border-radius: 2px; }
@@ -1426,7 +1465,7 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
             .opt-row-full { flex-direction: column; height: auto; flex: none; }
             .opt-full { height: 240px; flex: none; }
             #fs_chain_panel { width: 100%; min-width: 100%; border-left: none; border-top: 2px solid #cbd5e1; max-height: 360px; }
-            #fs_spot_oi_overlay { width: 150px; right: 56px; }
+            #fs_spot_oi_overlay { width: 155px; right: 56px; }
         }
     </style>
 </head>
@@ -1434,6 +1473,8 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
     <div class="top-navbar">
         <div class="brand"><span>🎬 FULL-SCREEN INDEX + CE/PE + LIVE OI BARS</span><span class="spot-badge" id="fsSpotBadge">NIFTY 50: --</span><span id="fsPcrBadge" style="font-size:11.5px;font-weight:800;color:#475569;">PCR: --</span></div>
         <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+            <button id="btnModeOI" class="btn-ctrl chain-on" onclick="setOiBarMode('OI')">📊 OI</button>
+            <button id="btnModeOIChg" class="btn-ctrl" onclick="setOiBarMode('OI_CHG')">⚡ OI CHG</button>
             <button id="btnToggleChain" class="btn-ctrl" onclick="toggleOptionChain()">📋 Option Chain: OFF</button>
             <select id="fsTfSelect" class="btn-ctrl" onchange="loadFullScreenData(true, 'ALL')"><option value="1m">1m</option><option value="3m">3m</option><option value="5m" selected>5m</option><option value="15m">15m</option></select>
             <a href="/scanner" class="btn-ctrl" style="background:#fee2e2; border-color:#ef4444; color:#b91c1c; font-weight:900;">🔥 Trade Desk</a>
@@ -1454,7 +1495,7 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
     </div>
     <div class="fs-workspace">
         <div class="full-charts-grid">
-            <div class="spot-full"><div class="chart-lbl" style="color:#0369a1;">NIFTY 50 SPOT • 47/70 + OI SUP/RES + CE%/PE% BARS</div><div id="fs_chart_spot" class="chart-box"></div><div id="fs_spot_oi_overlay"></div><div id="fs_timer_spot" class="price-timer-tag">--:--</div></div>
+            <div class="spot-full"><div class="chart-lbl" id="fs_spot_lbl" style="color:#0369a1;">NIFTY 50 SPOT • 47/70 + OI SUP/RES + CE%/PE% BARS</div><div id="fs_chart_spot" class="chart-box"></div><div id="fs_spot_oi_overlay"></div><div id="fs_timer_spot" class="price-timer-tag">--:--</div></div>
             <div class="opt-row-full">
                 <div class="opt-full"><div class="chart-lbl" id="fs_lbl_ce" style="color:#047857;">CALL (CE) CHART</div><div id="fs_chart_ce" class="chart-box"></div><div id="fs_timer_ce" class="price-timer-tag">--:--</div></div>
                 <div class="opt-full"><div class="chart-lbl" id="fs_lbl_pe" style="color:#be123c;">PUT (PE) CHART</div><div id="fs_chart_pe" class="chart-box"></div><div id="fs_timer_pe" class="price-timer-tag">--:--</div></div>
@@ -1480,6 +1521,18 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
         }
         const fsSpot = createFsChart('fs_chart_spot'), fsCe = createFsChart('fs_chart_ce'), fsPe = createFsChart('fs_chart_pe');
         let sLines = [], cLines = [], pLines = [], oiSupResLines = [], fullPayload = null, selectedCE = 0, selectedPE = 0, isChainOpen = false, isReplayMode = false, isReplayPlaying = false, replayTimer = null, replayIndex = 0, lastRenderKey = "", rafPending = false;
+        let oiBarMode = 'OI'; // 'OI' or 'OI_CHG'
+
+        function setOiBarMode(mode) {
+            oiBarMode = mode;
+            document.getElementById('btnModeOI').classList.toggle('chain-on', mode === 'OI');
+            document.getElementById('btnModeOIChg').classList.toggle('chain-on', mode === 'OI_CHG');
+            document.getElementById('fs_spot_lbl').innerText = mode === 'OI_CHG'
+                ? 'NIFTY 50 SPOT • 47/70 + OI SUP/RES + LIVE OI CHANGE BARS'
+                : 'NIFTY 50 SPOT • 47/70 + OI SUP/RES + CE%/PE% BARS';
+            scheduleSmoothOverlay();
+        }
+
         function scheduleSmoothOverlay() { if (rafPending) return; rafPending = true; requestAnimationFrame(() => { rafPending = false; if (isReplayMode && fullPayload && fullPayload.candles && replayIndex > 0) renderFsOIBars(fullPayload.candles[replayIndex - 1].close, replayIndex, fullPayload.candles.length); else renderFsOIBars(); updateTimerPositionsOnly(); }); }
         function toggleOptionChain() { isChainOpen = !isChainOpen; const p = document.getElementById('fs_chain_panel'), b = document.getElementById('btnToggleChain'); p.style.display = isChainOpen ? 'flex' : 'none'; b.classList.toggle('chain-on', isChainOpen); b.innerText = `📋 Option Chain: ${isChainOpen ? 'ON' : 'OFF'}`; setTimeout(scheduleSmoothOverlay, 120); }
         function clickFsCE(s) { selectedCE = s; loadFullScreenData(true, 'CE'); }
@@ -1488,18 +1541,25 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
         function renderFsOIBars(replaySpot = null, curIdx = null, totalBars = null) {
             const ov = document.getElementById('fs_spot_oi_overlay'); if (!ov || !fullPayload || !fullPayload.chain) return;
             const spotNow = replaySpot !== null ? replaySpot : fullPayload.spot, prog = (curIdx !== null && totalBars) ? (curIdx / totalBars) : 1;
-            const dyn = fullPayload.chain.map(r => { if (!isReplayMode) return r; const dist = (r.strike - spotNow) / 50; return { ...r, oi_ce: Math.round(r.oi_ce * Math.max(0.25, Math.min(1.6, 0.75 + prog * 0.45 + (dist > 0 ? 0.15 : -0.15)))), oi_pe: Math.round(r.oi_pe * Math.max(0.25, Math.min(1.6, 0.75 + prog * 0.45 + (dist < 0 ? 0.15 : -0.15)))) }; });
+            const dyn = fullPayload.chain.map(r => {
+                const rawCe = (oiBarMode === 'OI_CHG') ? Math.abs(r.oi_chg_ce || 0) : (r.oi_ce || 0);
+                const rawPe = (oiBarMode === 'OI_CHG') ? Math.abs(r.oi_chg_pe || 0) : (r.oi_pe || 0);
+                if (!isReplayMode) return { ...r, val_ce: rawCe, val_pe: rawPe };
+                const dist = (r.strike - spotNow) / 50;
+                return { ...r, val_ce: Math.round(rawCe * Math.max(0.25, Math.min(1.6, 0.75 + prog * 0.45 + (dist > 0 ? 0.15 : -0.15)))), val_pe: Math.round(rawPe * Math.max(0.25, Math.min(1.6, 0.75 + prog * 0.45 + (dist < 0 ? 0.15 : -0.15)))) };
+            });
             let maxOi = 1, maxCe = -1, resS = null, maxPe = -1, supS = null;
-            dyn.forEach(r => { if (r.oi_ce > maxOi) maxOi = r.oi_ce; if (r.oi_pe > maxOi) maxOi = r.oi_pe; if (r.oi_ce > maxCe) { maxCe = r.oi_ce; resS = r.strike; } if (r.oi_pe > maxPe) { maxPe = r.oi_pe; supS = r.strike; } });
+            dyn.forEach(r => { if (r.val_ce > maxOi) maxOi = r.val_ce; if (r.val_pe > maxOi) maxOi = r.val_pe; if (r.val_ce > maxCe) { maxCe = r.val_ce; resS = r.strike; } if (r.val_pe > maxPe) { maxPe = r.val_pe; supS = r.strike; } });
             oiSupResLines.forEach(l => fsSpot.candleSeries.removePriceLine(l)); oiSupResLines.length = 0;
-            if (resS !== null) oiSupResLines.push(fsSpot.candleSeries.createPriceLine({ price: resS, color: '#dc2626', lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: 'OI RES' }));
-            if (supS !== null) oiSupResLines.push(fsSpot.candleSeries.createPriceLine({ price: supS, color: '#16a34a', lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: 'OI SUP' }));
+            if (resS !== null) oiSupResLines.push(fsSpot.candleSeries.createPriceLine({ price: resS, color: '#dc2626', lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: (oiBarMode === 'OI_CHG' ? 'CHG RES' : 'OI RES') }));
+            if (supS !== null) oiSupResLines.push(fsSpot.candleSeries.createPriceLine({ price: supS, color: '#16a34a', lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: (oiBarMode === 'OI_CHG' ? 'CHG SUP' : 'OI SUP') }));
             const maxH = document.getElementById('fs_chart_spot').clientHeight || 300; let html = '';
+            const lbl = (oiBarMode === 'OI_CHG') ? 'CHG' : '';
             dyn.forEach(r => {
                 const y = fsSpot.candleSeries.priceToCoordinate(r.strike);
                 if (y !== null && y >= 10 && y <= maxH - 25) {
-                    const tot = r.oi_ce + r.oi_pe, ceP = tot > 0 ? Math.round((r.oi_ce / tot) * 100) : 0, peP = tot > 0 ? (100 - ceP) : 0;
-                    html += `<div class="oi-bar-pair" style="top:${y}px;"><div class="oi-bar-row"><span class="oi-pct-ce">CE ${ceP}%</span><div class="oi-bar-ce" style="width:${Math.round((r.oi_ce/maxOi)*65)}%;"></div></div><div class="oi-bar-row"><span class="oi-pct-pe">PE ${peP}%</span><div class="oi-bar-pe" style="width:${Math.round((r.oi_pe/maxOi)*65)}%;"></div></div></div>`;
+                    const tot = r.val_ce + r.val_pe, ceP = tot > 0 ? Math.round((r.val_ce / tot) * 100) : 0, peP = tot > 0 ? (100 - ceP) : 0;
+                    html += `<div class="oi-bar-pair" style="top:${y}px;"><div class="oi-bar-row"><span class="oi-pct-ce">CE ${lbl} ${ceP}%</span><div class="oi-bar-ce" style="width:${Math.round((r.val_ce/maxOi)*62)}%;"></div></div><div class="oi-bar-row"><span class="oi-pct-pe">PE ${lbl} ${peP}%</span><div class="oi-bar-pe" style="width:${Math.round((r.val_pe/maxOi)*62)}%;"></div></div></div>`;
                 }
             });
             ov.innerHTML = html;
