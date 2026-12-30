@@ -285,13 +285,13 @@ def get_spot_30d_candles(interval_str="FIVE_MINUTE"):
         return CACHE_STORE["spot_30d_candles"]
 
     all_candles = []
-    for chunk_idx in range(3):
-        end_dt = ist_now - datetime.timedelta(days=chunk_idx * 10)
-        start_dt = ist_now - datetime.timedelta(days=(chunk_idx + 1) * 10)
+    # Fast load: 1 single 10-day chunk instead of 3 slow chunks
+    for chunk_idx in range(1):
+        end_dt = ist_now
+        start_dt = ist_now - datetime.timedelta(days=10)
         part = fetch_candle_range("99926000", interval_str, "NSE", start_dt, end_dt)
         if part:
             all_candles.extend(part)
-        time.sleep(0.2)
 
     unique_map = {c["time"]: c for c in all_candles}
     candles = [unique_map[k] for k in sorted(unique_map.keys())]
@@ -306,7 +306,7 @@ def get_fast_option_candles(token, interval_str="FIVE_MINUTE"):
     now = time.time()
     cache_key = f"{token}_{interval_str}"
     cached = CACHE_STORE["opt_candle_cache"].get(cache_key)
-    if cached and (now - cached["time"]) < 4.0:
+    if cached and (now - cached["time"]) < 12.0:
         return cached["data"]
 
     ist_now = get_current_ist_time()
@@ -1079,7 +1079,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
     <div class="workspace">
         <div class="charts-column">
             <div class="spot-card">
-                <div class="chart-lbl" id="lbl_spot" style="color:#0369a1;">NIFTY 50 SPOT (30 DAYS) • 47/70 LEVELS + LIVE OI BARS</div>
+                <div class="chart-lbl" id="lbl_spot" style="color:#0369a1;">NIFTY 50 SPOT • 47/70 LEVELS + LIVE OI BARS</div>
                 <div id="chart_spot" class="chart-box"></div><div id="spot_oi_overlay"></div><div id="timer_spot" class="price-timer-tag">--:--</div>
             </div>
             <div class="opt-row">
@@ -1118,7 +1118,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
         }
         const spotObj = createChartWithDailyLevels('chart_spot'), ceObj = createChartWithDailyLevels('chart_ce'), peObj = createChartWithDailyLevels('chart_pe');
         let sLatestLines = [], ceLatestLines = [], peLatestLines = [], selectedCE = 0, selectedPE = 0, expiryInitialized = false, latestChainData = [], lastRenderKey = "";
-        let oiBarMode = 'OI'; // 'OI' or 'OI_CHG'
+        let oiBarMode = 'OI';
 
         function setOiBarMode(mode) {
             oiBarMode = mode;
@@ -1126,7 +1126,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
             document.getElementById('btnModeOIChg').classList.toggle('mode-on', mode === 'OI_CHG');
             document.getElementById('lbl_spot').innerText = mode === 'OI_CHG'
                 ? 'NIFTY 50 SPOT • 47/70 LEVELS + LIVE OI CHANGE BARS'
-                : 'NIFTY 50 SPOT (30 DAYS) • 47/70 LEVELS + LIVE OI BARS';
+                : 'NIFTY 50 SPOT • 47/70 LEVELS + LIVE OI BARS';
             renderSpotOIBarsOverlay();
         }
 
@@ -1258,7 +1258,7 @@ TERMINAL_HTML = r"""<!DOCTYPE html>
                 if (d.alert_logs && d.alert_logs.length) document.getElementById('alertLogList').innerHTML = d.alert_logs.map(a => `<div class="alert-item"><b style="color:#b45309;">[${a.time}]</b> ${a.msg}</div>`).join('');
             } catch (e) {}
         }
-        fetchTerminal(true, 'ALL'); setInterval(() => fetchTerminal(false, 'ALL'), 2000);
+        fetchTerminal(true, 'ALL'); setInterval(() => fetchTerminal(false, 'ALL'), 4000);
     </script>
 </body>
 </html>
@@ -1401,7 +1401,7 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
                 document.getElementById('adviceBox').style.borderColor = s.bias_color; document.getElementById('adviceText').innerHTML = s.advice.replace(/\*\*(.*?)\*\*/g, '<b>$1</b>');
             } catch (e) {}
         }
-        loadOIData(); setInterval(loadOIData, 2000);
+        loadOIData(); setInterval(loadOIData, 4000);
     </script>
 </body>
 </html>
@@ -1521,7 +1521,7 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
         }
         const fsSpot = createFsChart('fs_chart_spot'), fsCe = createFsChart('fs_chart_ce'), fsPe = createFsChart('fs_chart_pe');
         let sLines = [], cLines = [], pLines = [], oiSupResLines = [], fullPayload = null, selectedCE = 0, selectedPE = 0, isChainOpen = false, isReplayMode = false, isReplayPlaying = false, replayTimer = null, replayIndex = 0, lastRenderKey = "", rafPending = false;
-        let oiBarMode = 'OI'; // 'OI' or 'OI_CHG'
+        let oiBarMode = 'OI';
 
         function setOiBarMode(mode) {
             oiBarMode = mode;
@@ -1642,7 +1642,7 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
                 scheduleSmoothOverlay();
             } catch (e) {}
         }
-        loadFullScreenData(true, 'ALL'); setInterval(() => loadFullScreenData(false, 'ALL'), 2000);
+        loadFullScreenData(true, 'ALL'); setInterval(() => loadFullScreenData(false, 'ALL'), 4000);
     </script>
 </body>
 </html>
@@ -1843,7 +1843,7 @@ SCANNER_HTML = r"""<!DOCTYPE html>
                 renderSlabsAndRunning(d.pre_alerts, d.slab_strikes, d.running_trades, d.hit_history);
             } catch (e) {}
         }
-        loadDesk(); setInterval(loadDesk, 1000);
+        loadDesk(); setInterval(loadDesk, 2000);
     </script>
 </body>
 </html>
