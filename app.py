@@ -1407,7 +1407,7 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
 </html>
 """
 
-# ==================== 10. PAGE 3: /replay (FULL-SCREEN REPLAY + OI / OI CHG + SUP/RES) ====================
+# ==================== 10. PAGE 3: /replay (TRADINGVIEW STYLE FULL-SCREEN REPLAY) ====================
 REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
@@ -1418,24 +1418,63 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
         body { background: #ffffff; color: #0f172a; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
-        .top-navbar { height: 46px; background: #f8fafc; border-bottom: 1.5px solid #cbd5e1; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; }
-        .brand { font-size: 13.5px; font-weight: 900; color: #0284c7; display: flex; align-items: center; gap: 10px; }
-        .spot-badge { font-weight: 900; color: #047857; background: #ecfdf5; border: 1.5px solid #10b981; padding: 3px 10px; border-radius: 5px; font-size: 12.5px; }
-        .btn-ctrl { background: #ffffff; color: #0f172a; border: 1px solid #94a3b8; padding: 4px 10px; border-radius: 5px; font-size: 11.5px; font-weight: 700; cursor: pointer; text-decoration: none; }
+        .top-navbar { height: 46px; background: #f8fafc; border-bottom: 1.5px solid #cbd5e1; display: flex; align-items: center; justify-content: space-between; padding: 0 10px; gap: 6px; }
+        .brand { font-size: 13px; font-weight: 900; color: #0284c7; display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
+        .spot-badge { font-weight: 900; color: #047857; background: #ecfdf5; border: 1.5px solid #10b981; padding: 2px 8px; border-radius: 5px; font-size: 12px; white-space: nowrap; }
+        .btn-ctrl { background: #ffffff; color: #0f172a; border: 1px solid #94a3b8; padding: 4px 8px; border-radius: 5px; font-size: 11px; font-weight: 700; cursor: pointer; text-decoration: none; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
+        .btn-ctrl:hover { background: #e0f2fe; border-color: #0284c7; }
         .btn-ctrl.chain-on { background: #0f172a; color: #ffffff; border-color: #0f172a; }
-        .replay-bar { height: 38px; background: #eff6ff; border-bottom: 1.5px solid #93c5fd; display: flex; align-items: center; gap: 8px; padding: 0 12px; font-size: 12px; }
-        .replay-btn { background: #ffffff; border: 1px solid #64748b; color: #0f172a; padding: 3px 10px; border-radius: 4px; font-weight: 800; cursor: pointer; font-size: 11.5px; }
+
+        /* Layout Dropdown (TradingView style) */
+        .layout-wrap { position: relative; display: inline-block; }
+        .layout-menu { display: none; position: absolute; top: 34px; right: 0; background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 8px; padding: 10px; box-shadow: 0 10px 25px rgba(0,0,0,0.15); z-index: 999; width: 220px; }
+        .layout-menu.open { display: block; }
+        .layout-title { font-size: 10.5px; font-weight: 900; color: #64748b; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.4px; }
+        .layout-grid-btns { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 10px; }
+        .ly-btn { border: 1.5px solid #cbd5e1; background: #f8fafc; border-radius: 5px; padding: 6px 4px; font-size: 11px; font-weight: 800; cursor: pointer; text-align: center; }
+        .ly-btn.active { border-color: #0284c7; background: #e0f2fe; color: #0369a1; }
+        .sync-row { display: flex; justify-content: space-between; align-items: center; padding: 5px 0; font-size: 12px; font-weight: 700; border-top: 1px solid #f1f5f9; }
+        .sync-row input { cursor: pointer; width: 15px; height: 15px; accent-color: #0f172a; }
+
+        .replay-bar { height: 36px; background: #eff6ff; border-bottom: 1.5px solid #93c5fd; display: flex; align-items: center; gap: 8px; padding: 0 10px; font-size: 12px; }
+        .replay-btn { background: #ffffff; border: 1px solid #64748b; color: #0f172a; padding: 2px 9px; border-radius: 4px; font-weight: 800; cursor: pointer; font-size: 11.5px; }
         .replay-btn.active { background: #0284c7; color: #ffffff; border-color: #0369a1; }
         #replaySlider { flex: 1; accent-color: #0284c7; cursor: pointer; }
-        #replayTimeLbl { font-weight: 900; color: #0369a1; background: #dbeafe; padding: 3px 10px; border-radius: 4px; font-variant-numeric: tabular-nums; min-width: 115px; text-align: center; }
-        .fs-workspace { flex: 1; display: flex; width: 100%; height: calc(100vh - 84px); overflow: hidden; }
-        .full-charts-grid { flex: 1; display: flex; flex-direction: column; gap: 2px; background: #cbd5e1; min-width: 0; }
-        .spot-full { flex: 5.5; position: relative; background: #ffffff; min-height: 260px; }
-        .opt-row-full { flex: 4.5; display: flex; gap: 2px; background: #cbd5e1; min-height: 210px; }
+        #replayTimeLbl { font-weight: 900; color: #0369a1; background: #dbeafe; padding: 2px 8px; border-radius: 4px; font-variant-numeric: tabular-nums; min-width: 110px; text-align: center; font-size: 11.5px; }
+
+        .fs-workspace { flex: 1; display: flex; width: 100%; height: calc(100vh - 82px); overflow: hidden; }
+
+        /* Left Drawing Toolbar (TradingView style) */
+        .draw-toolbar { width: 42px; min-width: 42px; background: #f8fafc; border-right: 1.5px solid #cbd5e1; display: flex; flex-direction: column; align-items: center; padding: 6px 0; gap: 4px; overflow-y: auto; z-index: 20; }
+        .tool-btn { width: 32px; height: 32px; border: 1px solid transparent; background: transparent; border-radius: 5px; cursor: pointer; font-size: 15px; display: flex; align-items: center; justify-content: center; color: #334155; }
+        .tool-btn:hover { background: #e2e8f0; }
+        .tool-btn.active { background: #dbeafe; border-color: #0284c7; color: #0369a1; }
+        .tool-sep { width: 24px; height: 1px; background: #cbd5e1; margin: 3px 0; }
+
+        /* Dynamic Chart Grid Layouts */
+        .full-charts-grid { flex: 1; display: flex; flex-direction: column; gap: 2px; background: #cbd5e1; min-width: 0; position: relative; }
+        .full-charts-grid.ly-1 .opt-row-full { display: none; }
+        .full-charts-grid.ly-1 .spot-full { flex: 1; }
+        .full-charts-grid.ly-2v { flex-direction: row; }
+        .full-charts-grid.ly-2v .spot-full { flex: 1; }
+        .full-charts-grid.ly-2v .opt-row-full { flex: 1; flex-direction: column; }
+        .full-charts-grid.ly-2v #pe_container { display: none; }
+        .full-charts-grid.ly-2h .spot-full { flex: 1; }
+        .full-charts-grid.ly-2h .opt-row-full { flex: 1; }
+        .full-charts-grid.ly-2h #pe_container { display: none; }
+        .full-charts-grid.ly-3v { flex-direction: row; }
+        .full-charts-grid.ly-3v .spot-full { flex: 1; }
+        .full-charts-grid.ly-3v .opt-row-full { flex: 2; flex-direction: row; }
+
+        .spot-full { flex: 5.5; position: relative; background: #ffffff; min-height: 200px; }
+        .opt-row-full { flex: 4.5; display: flex; gap: 2px; background: #cbd5e1; min-height: 180px; }
         .opt-full { flex: 1; position: relative; background: #ffffff; }
         .chart-box { width: 100%; height: 100%; position: absolute; top: 0; left: 0; }
-        .chart-lbl { position: absolute; top: 6px; left: 10px; font-size: 11.5px; font-weight: 800; z-index: 10; pointer-events: none; background: rgba(255,255,255,0.92); padding: 3px 8px; border-radius: 4px; border: 1px solid #cbd5e1; }
-        #fs_chain_panel { width: 340px; min-width: 340px; background: #ffffff; border-left: 2px solid #cbd5e1; display: none; flex-direction: column; overflow: hidden; }
+        .draw-canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 12; pointer-events: none; }
+        .draw-canvas.interactive { pointer-events: auto; cursor: crosshair; }
+
+        .chart-lbl { position: absolute; top: 6px; left: 10px; font-size: 11px; font-weight: 800; z-index: 15; pointer-events: none; background: rgba(255,255,255,0.92); padding: 2px 7px; border-radius: 4px; border: 1px solid #cbd5e1; }
+        #fs_chain_panel { width: 330px; min-width: 330px; background: #ffffff; border-left: 2px solid #cbd5e1; display: none; flex-direction: column; overflow: hidden; }
         .fs-chain-hdr { padding: 8px 10px; background: #f1f5f9; border-bottom: 1.5px solid #cbd5e1; font-size: 12px; font-weight: 900; color: #0369a1; display: flex; justify-content: space-between; align-items: center; }
         .fs-chain-scroll { flex: 1; overflow-y: auto; }
         .fs-chain-tbl { width: 100%; border-collapse: collapse; font-size: 11.5px; text-align: center; }
@@ -1456,11 +1495,13 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
         .price-timer-tag { position: absolute; right: 4px; z-index: 15; background: #0f172a; color: #38bdf8; font-size: 10.5px; font-weight: 900; padding: 1px 5px; border-radius: 3px; pointer-events: none; font-variant-numeric: tabular-nums; border: 1px solid #38bdf8; }
         @media (max-width: 768px) {
             body { height: auto; overflow-y: auto; }
-            .top-navbar { height: auto; flex-wrap: wrap; gap: 6px; padding: 8px; }
-            .brand { width: 100%; flex-wrap: wrap; justify-content: space-between; gap: 6px; }
+            .top-navbar { height: auto; flex-wrap: wrap; padding: 6px 8px; }
+            .brand { width: 100%; flex-wrap: wrap; justify-content: space-between; }
             .replay-bar { height: auto; flex-wrap: wrap; padding: 6px 8px; }
             .fs-workspace { flex-direction: column; height: auto; }
-            .full-charts-grid { flex: none; width: 100%; }
+            .draw-toolbar { width: 100%; flex-direction: row; height: 42px; border-right: none; border-bottom: 1.5px solid #cbd5e1; overflow-x: auto; padding: 0 6px; }
+            .tool-sep { width: 1px; height: 22px; margin: 0 3px; }
+            .full-charts-grid, .full-charts-grid.ly-2v, .full-charts-grid.ly-3v { flex: none; width: 100%; flex-direction: column; }
             .spot-full { height: 320px; flex: none; }
             .opt-row-full { flex-direction: column; height: auto; flex: none; }
             .opt-full { height: 240px; flex: none; }
@@ -1471,18 +1512,45 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
 </head>
 <body>
     <div class="top-navbar">
-        <div class="brand"><span>🎬 FULL-SCREEN INDEX + CE/PE + LIVE OI BARS</span><span class="spot-badge" id="fsSpotBadge">NIFTY 50: --</span><span id="fsPcrBadge" style="font-size:11.5px;font-weight:800;color:#475569;">PCR: --</span></div>
-        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+        <div class="brand">
+            <span>🎬 REPLAY</span>
+            <span class="spot-badge" id="fsSpotBadge">NIFTY: --</span>
+            <span id="fsPcrBadge" style="font-size:11px;font-weight:800;color:#475569;">PCR: --</span>
+            <select id="fsTfSelect" class="btn-ctrl" onchange="loadFullScreenData(true, 'ALL')">
+                <option value="1m">1m</option><option value="3m">3m</option><option value="5m" selected>5m</option><option value="15m">15m</option>
+            </select>
+            <button class="btn-ctrl" title="Undo Drawing" onclick="undoDrawing()">↩</button>
+            <button class="btn-ctrl" title="Redo Drawing" onclick="redoDrawing()">↪</button>
+        </div>
+        <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap;">
             <button id="btnModeOI" class="btn-ctrl chain-on" onclick="setOiBarMode('OI')">📊 OI</button>
             <button id="btnModeOIChg" class="btn-ctrl" onclick="setOiBarMode('OI_CHG')">⚡ OI CHG</button>
-            <button id="btnToggleChain" class="btn-ctrl" onclick="toggleOptionChain()">📋 Option Chain: OFF</button>
-            <select id="fsTfSelect" class="btn-ctrl" onchange="loadFullScreenData(true, 'ALL')"><option value="1m">1m</option><option value="3m">3m</option><option value="5m" selected>5m</option><option value="15m">15m</option></select>
-            <a href="/scanner" class="btn-ctrl" style="background:#fee2e2; border-color:#ef4444; color:#b91c1c; font-weight:900;">🔥 Trade Desk</a>
+            <button id="btnToggleChain" class="btn-ctrl" onclick="toggleOptionChain()">📋 Chain: OFF</button>
+            <!-- TradingView Layout Picker -->
+            <div class="layout-wrap">
+                <button class="btn-ctrl" id="btnLayoutPicker" onclick="toggleLayoutMenu(event)">⊞ Layout ▾</button>
+                <div class="layout-menu" id="layoutMenu" onclick="event.stopPropagation()">
+                    <div class="layout-title">Chart Layout</div>
+                    <div class="layout-grid-btns">
+                        <div class="ly-btn" data-ly="1" onclick="setChartLayout('1')">▢ 1</div>
+                        <div class="ly-btn" data-ly="2v" onclick="setChartLayout('2v')">◫ 2V</div>
+                        <div class="ly-btn" data-ly="2h" onclick="setChartLayout('2h')">⊟ 2H</div>
+                        <div class="ly-btn active" data-ly="3" onclick="setChartLayout('3')">⬒ 3</div>
+                        <div class="ly-btn" data-ly="3v" onclick="setChartLayout('3v')">⫼ 3V</div>
+                    </div>
+                    <div class="layout-title">Sync in Layout</div>
+                    <div class="sync-row"><span>Crosshair</span><input type="checkbox" id="chkSyncCrosshair" checked></div>
+                    <div class="sync-row"><span>Time Range</span><input type="checkbox" id="chkSyncTime"></div>
+                </div>
+            </div>
+            <button class="btn-ctrl" title="Take Snapshot" onclick="takeSnapshot()">📷</button>
+            <a href="/scanner" class="btn-ctrl" style="background:#fee2e2; border-color:#ef4444; color:#b91c1c; font-weight:900;">🔥 Desk</a>
             <a href="/" class="btn-ctrl">⬅️ Terminal</a>
-            <a href="/oi" class="btn-ctrl" style="background:#dcfce7; border-color:#16a34a; color:#15803d;">📊 OI Radar</a>
-            <a href="/backtest" class="btn-ctrl" style="background:#fef3c7; border-color:#f59e0b; color:#92400e;">📅 Backtest</a>
+            <a href="/oi" class="btn-ctrl" style="background:#dcfce7; border-color:#16a34a; color:#15803d;">📊 OI</a>
+            <a href="/backtest" class="btn-ctrl" style="background:#fef3c7; border-color:#f59e0b; color:#92400e;">📅 BT</a>
         </div>
     </div>
+
     <div class="replay-bar">
         <button id="btnReplayToggle" class="replay-btn" onclick="toggleReplayMode()">⏪ Replay OI</button>
         <div id="replayControls" style="display:none; flex:1; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -1491,21 +1559,55 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
             <select id="replaySpeed" class="replay-btn"><option value="1000">1x</option><option value="500" selected>2x</option><option value="250">4x</option></select>
             <span id="replayTimeLbl">--:--</span>
         </div>
-        <span id="replayHint" style="color:#1e40af; font-size:11.5px; font-weight:700;">LIVE FULL-SCREEN MODE (કેન્ડલ-બાય-કેન્ડલ રિપ્લે જોવા "Replay OI" દબાવો)</span>
+        <span id="replayHint" style="color:#1e40af; font-size:11px; font-weight:700;">LIVE MODE • ડાબી બાજુથી Drawing Tool પસંદ કરો</span>
     </div>
+
     <div class="fs-workspace">
-        <div class="full-charts-grid">
-            <div class="spot-full"><div class="chart-lbl" id="fs_spot_lbl" style="color:#0369a1;">NIFTY 50 SPOT • 47/70 + OI SUP/RES + CE%/PE% BARS</div><div id="fs_chart_spot" class="chart-box"></div><div id="fs_spot_oi_overlay"></div><div id="fs_timer_spot" class="price-timer-tag">--:--</div></div>
+        <!-- Left Drawing Toolbar -->
+        <div class="draw-toolbar">
+            <button class="tool-btn active" data-tool="cursor" title="Crosshair / Cursor" onclick="selectDrawTool('cursor')">✛</button>
+            <button class="tool-btn" data-tool="trendline" title="Trend Line (2 clicks)" onclick="selectDrawTool('trendline')">╱</button>
+            <button class="tool-btn" data-tool="hline" title="Horizontal Line (1 click)" onclick="selectDrawTool('hline')">─</button>
+            <button class="tool-btn" data-tool="rect" title="Rectangle Box (2 clicks)" onclick="selectDrawTool('rect')">▭</button>
+            <button class="tool-btn" data-tool="text" title="Add Text Note" onclick="selectDrawTool('text')">T</button>
+            <div class="tool-sep"></div>
+            <button class="tool-btn" data-tool="ruler" title="Measure / Ruler (2 clicks)" onclick="selectDrawTool('ruler')">📏</button>
+            <button class="tool-btn" title="Zoom / Fit All" onclick="loadFullScreenData(true, 'ALL')">🔍</button>
+            <div class="tool-sep"></div>
+            <button class="tool-btn" id="btnHideDraw" title="Hide / Show Drawings" onclick="toggleDrawingsVisibility()">👁</button>
+            <button class="tool-btn" title="Delete All Drawings" onclick="clearAllDrawings()">🗑</button>
+        </div>
+
+        <div class="full-charts-grid ly-3" id="chartsGrid">
+            <div class="spot-full" id="spot_container">
+                <div class="chart-lbl" id="fs_spot_lbl" style="color:#0369a1;">NIFTY 50 SPOT • 47/70 + OI BARS</div>
+                <div id="fs_chart_spot" class="chart-box"></div>
+                <canvas id="draw_spot" class="draw-canvas"></canvas>
+                <div id="fs_spot_oi_overlay"></div>
+                <div id="fs_timer_spot" class="price-timer-tag">--:--</div>
+            </div>
             <div class="opt-row-full">
-                <div class="opt-full"><div class="chart-lbl" id="fs_lbl_ce" style="color:#047857;">CALL (CE) CHART</div><div id="fs_chart_ce" class="chart-box"></div><div id="fs_timer_ce" class="price-timer-tag">--:--</div></div>
-                <div class="opt-full"><div class="chart-lbl" id="fs_lbl_pe" style="color:#be123c;">PUT (PE) CHART</div><div id="fs_chart_pe" class="chart-box"></div><div id="fs_timer_pe" class="price-timer-tag">--:--</div></div>
+                <div class="opt-full" id="ce_container">
+                    <div class="chart-lbl" id="fs_lbl_ce" style="color:#047857;">CALL (CE) CHART</div>
+                    <div id="fs_chart_ce" class="chart-box"></div>
+                    <canvas id="draw_ce" class="draw-canvas"></canvas>
+                    <div id="fs_timer_ce" class="price-timer-tag">--:--</div>
+                </div>
+                <div class="opt-full" id="pe_container">
+                    <div class="chart-lbl" id="fs_lbl_pe" style="color:#be123c;">PUT (PE) CHART</div>
+                    <div id="fs_chart_pe" class="chart-box"></div>
+                    <canvas id="draw_pe" class="draw-canvas"></canvas>
+                    <div id="fs_timer_pe" class="price-timer-tag">--:--</div>
+                </div>
             </div>
         </div>
+
         <div id="fs_chain_panel">
             <div class="fs-chain-hdr"><span>📋 OPTION CHAIN</span><button class="replay-btn" style="padding:1px 7px;" onclick="toggleOptionChain()">✖</button></div>
             <div class="fs-chain-scroll"><table class="fs-chain-tbl"><thead><tr><th style="color:#047857;">CE OI</th><th style="color:#047857;">CE LTP</th><th>STRIKE</th><th style="color:#be123c;">PE LTP</th><th style="color:#be123c;">PE OI</th></tr></thead><tbody id="fsChainBody"></tbody></table></div>
         </div>
     </div>
+
     <script>
         const tvOpts = { autoSize: true, layout: { background: { color: '#ffffff' }, textColor: '#0f172a', fontSize: 11 }, grid: { vertLines: { color: '#f1f5f9' }, horzLines: { color: '#f1f5f9' } }, rightPriceScale: { borderColor: '#94a3b8', visible: true, autoScale: true, scaleMargins: { top: 0.08, bottom: 0.08 } }, timeScale: { borderColor: '#94a3b8', timeVisible: true, rightOffset: 8 }, handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true }, handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true } };
         const cOpts = { upColor: '#16a34a', downColor: '#dc2626', borderUpColor: '#16a34a', borderDownColor: '#dc2626', wickUpColor: '#16a34a', wickDownColor: '#dc2626' };
@@ -1523,18 +1625,179 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
         let sLines = [], cLines = [], pLines = [], oiSupResLines = [], fullPayload = null, selectedCE = 0, selectedPE = 0, isChainOpen = false, isReplayMode = false, isReplayPlaying = false, replayTimer = null, replayIndex = 0, lastRenderKey = "", rafPending = false;
         let oiBarMode = 'OI';
 
+        // ===== LAYOUT PICKER =====
+        function toggleLayoutMenu(e) { e.stopPropagation(); document.getElementById('layoutMenu').classList.toggle('open'); }
+        document.addEventListener('click', () => document.getElementById('layoutMenu').classList.remove('open'));
+        function setChartLayout(ly) {
+            const g = document.getElementById('chartsGrid');
+            g.className = 'full-charts-grid ly-' + ly;
+            document.querySelectorAll('.ly-btn').forEach(b => b.classList.toggle('active', b.dataset.ly === ly));
+            document.getElementById('layoutMenu').classList.remove('open');
+            setTimeout(() => { resizeAllDrawCanvases(); scheduleSmoothOverlay(); }, 120);
+        }
+
+        // ===== SYNC CROSSHAIR & TIME =====
+        function syncCrosshair(src, targets) {
+            src.chart.subscribeCrosshairMove(param => {
+                if (!document.getElementById('chkSyncCrosshair').checked) return;
+                if (!param || !param.time) {
+                    targets.forEach(t => { try { t.chart.clearCrosshairPosition(); } catch(e){} });
+                    return;
+                }
+                targets.forEach(t => { try { t.chart.setCrosshairPosition(undefined, param.time, t.candleSeries); } catch(e){} });
+            });
+        }
+        syncCrosshair(fsSpot, [fsCe, fsPe]);
+        syncCrosshair(fsCe, [fsSpot, fsPe]);
+        syncCrosshair(fsPe, [fsSpot, fsCe]);
+
+        function syncTimeRange(src, targets) {
+            src.chart.timeScale().subscribeVisibleLogicalRangeChange(range => {
+                if (!document.getElementById('chkSyncTime').checked || !range) return;
+                targets.forEach(t => { try { t.chart.timeScale().setVisibleLogicalRange(range); } catch(e){} });
+            });
+        }
+        syncTimeRange(fsSpot, [fsCe, fsPe]);
+
+        // ===== SNAPSHOT =====
+        function takeSnapshot() {
+            const txt = `NIFTY: ${fullPayload ? fullPayload.spot.toFixed(2) : '--'} | PCR: ${fullPayload ? fullPayload.oi_summary.pcr : '--'}\nTime: ${new Date().toLocaleString()}`;
+            navigator.clipboard?.writeText(txt).catch(()=>{});
+            window.print();
+        }
+
+        // ===== DRAWING TOOLS ENGINE =====
+        let activeTool = 'cursor', drawingsVisible = true;
+        const chartDrawings = { spot: [], ce: [], pe: [] };
+        const undoStack = [], redoStack = [];
+        let pendingStart = null;
+
+        function selectDrawTool(tool) {
+            activeTool = tool;
+            pendingStart = null;
+            document.querySelectorAll('.tool-btn[data-tool]').forEach(b => b.classList.toggle('active', b.dataset.tool === tool));
+            document.querySelectorAll('.draw-canvas').forEach(c => c.classList.toggle('interactive', tool !== 'cursor'));
+        }
+
+        function resizeAllDrawCanvases() {
+            ['spot', 'ce', 'pe'].forEach(k => {
+                const cv = document.getElementById('draw_' + k);
+                if (!cv) return;
+                cv.width = cv.parentElement.clientWidth;
+                cv.height = cv.parentElement.clientHeight;
+                redrawCanvas(k);
+            });
+        }
+        window.addEventListener('resize', resizeAllDrawCanvases);
+        setTimeout(resizeAllDrawCanvases, 300);
+
+        function redrawCanvas(k) {
+            const cv = document.getElementById('draw_' + k);
+            if (!cv) return;
+            const ctx = cv.getContext('2d');
+            ctx.clearRect(0, 0, cv.width, cv.height);
+            if (!drawingsVisible) return;
+            chartDrawings[k].forEach(d => {
+                ctx.save();
+                ctx.strokeStyle = d.color || '#0284c7';
+                ctx.lineWidth = 2;
+                ctx.fillStyle = 'rgba(2,132,199,0.12)';
+                if (d.type === 'hline') {
+                    ctx.beginPath(); ctx.moveTo(0, d.y1); ctx.lineTo(cv.width, d.y1); ctx.stroke();
+                } else if (d.type === 'trendline') {
+                    ctx.beginPath(); ctx.moveTo(d.x1, d.y1); ctx.lineTo(d.x2, d.y2); ctx.stroke();
+                } else if (d.type === 'rect') {
+                    ctx.fillRect(d.x1, d.y1, d.x2 - d.x1, d.y2 - d.y1);
+                    ctx.strokeRect(d.x1, d.y1, d.x2 - d.x1, d.y2 - d.y1);
+                } else if (d.type === 'text') {
+                    ctx.fillStyle = '#0f172a'; ctx.font = 'bold 13px sans-serif';
+                    ctx.fillText(d.text, d.x1, d.y1);
+                } else if (d.type === 'ruler') {
+                    ctx.strokeStyle = '#7c3aed'; ctx.setLineDash([4, 3]);
+                    ctx.beginPath(); ctx.moveTo(d.x1, d.y1); ctx.lineTo(d.x2, d.y2); ctx.stroke();
+                    ctx.setLineDash([]); ctx.fillStyle = 'rgba(124,58,237,0.9)';
+                    const mx = (d.x1 + d.x2) / 2, my = (d.y1 + d.y2) / 2;
+                    ctx.fillRect(mx - 42, my - 12, 84, 20);
+                    ctx.fillStyle = '#ffffff'; ctx.font = 'bold 11px sans-serif'; ctx.textAlign = 'center';
+                    ctx.fillText(d.label, mx, my + 2);
+                }
+                ctx.restore();
+            });
+        }
+
+        function attachCanvasEvents(k, chartObj) {
+            const cv = document.getElementById('draw_' + k);
+            cv.addEventListener('click', e => {
+                if (activeTool === 'cursor') return;
+                const rect = cv.getBoundingClientRect();
+                const x = e.clientX - rect.left, y = e.clientY - rect.top;
+
+                if (activeTool === 'hline') {
+                    const item = { type: 'hline', y1: y, color: '#0f172a' };
+                    chartDrawings[k].push(item); undoStack.push({ k, item }); redoStack.length = 0;
+                    redrawCanvas(k); selectDrawTool('cursor');
+                } else if (activeTool === 'text') {
+                    const txt = prompt('Text note lakho:');
+                    if (txt) {
+                        const item = { type: 'text', x1: x, y1: y, text: txt };
+                        chartDrawings[k].push(item); undoStack.push({ k, item }); redoStack.length = 0;
+                        redrawCanvas(k);
+                    }
+                    selectDrawTool('cursor');
+                } else if (activeTool === 'trendline' || activeTool === 'rect' || activeTool === 'ruler') {
+                    if (!pendingStart) {
+                        const p1 = chartObj.candleSeries.coordinateToPrice(y);
+                        pendingStart = { k, x, y, price: p1 };
+                    } else if (pendingStart.k === k) {
+                        const p2 = chartObj.candleSeries.coordinateToPrice(y);
+                        let label = '';
+                        if (activeTool === 'ruler' && pendingStart.price && p2) {
+                            const diff = (p2 - pendingStart.price).toFixed(1);
+                            label = (diff >= 0 ? '+' : '') + diff + ' pts';
+                        }
+                        const item = { type: activeTool, x1: pendingStart.x, y1: pendingStart.y, x2: x, y2: y, label, color: activeTool === 'rect' ? '#16a34a' : '#0284c7' };
+                        chartDrawings[k].push(item); undoStack.push({ k, item }); redoStack.length = 0;
+                        pendingStart = null; redrawCanvas(k); selectDrawTool('cursor');
+                    }
+                }
+            });
+        }
+        attachCanvasEvents('spot', fsSpot);
+        attachCanvasEvents('ce', fsCe);
+        attachCanvasEvents('pe', fsPe);
+
+        function undoDrawing() {
+            const last = undoStack.pop(); if (!last) return;
+            chartDrawings[last.k].pop(); redoStack.push(last); redrawCanvas(last.k);
+        }
+        function redoDrawing() {
+            const last = redoStack.pop(); if (!last) return;
+            chartDrawings[last.k].push(last.item); undoStack.push(last); redrawCanvas(last.k);
+        }
+        function toggleDrawingsVisibility() {
+            drawingsVisible = !drawingsVisible;
+            document.getElementById('btnHideDraw').classList.toggle('active', !drawingsVisible);
+            ['spot', 'ce', 'pe'].forEach(redrawCanvas);
+        }
+        function clearAllDrawings() {
+            if (!confirm('Badhi j drawings delete karvi chhe?')) return;
+            chartDrawings.spot = []; chartDrawings.ce = []; chartDrawings.pe = [];
+            undoStack.length = 0; redoStack.length = 0;
+            ['spot', 'ce', 'pe'].forEach(redrawCanvas);
+        }
+
         function setOiBarMode(mode) {
             oiBarMode = mode;
             document.getElementById('btnModeOI').classList.toggle('chain-on', mode === 'OI');
             document.getElementById('btnModeOIChg').classList.toggle('chain-on', mode === 'OI_CHG');
             document.getElementById('fs_spot_lbl').innerText = mode === 'OI_CHG'
-                ? 'NIFTY 50 SPOT • 47/70 + OI SUP/RES + LIVE OI CHANGE BARS'
-                : 'NIFTY 50 SPOT • 47/70 + OI SUP/RES + CE%/PE% BARS';
+                ? 'NIFTY 50 SPOT • 47/70 + OI CHANGE BARS'
+                : 'NIFTY 50 SPOT • 47/70 + OI BARS';
             scheduleSmoothOverlay();
         }
 
         function scheduleSmoothOverlay() { if (rafPending) return; rafPending = true; requestAnimationFrame(() => { rafPending = false; if (isReplayMode && fullPayload && fullPayload.candles && replayIndex > 0) renderFsOIBars(fullPayload.candles[replayIndex - 1].close, replayIndex, fullPayload.candles.length); else renderFsOIBars(); updateTimerPositionsOnly(); }); }
-        function toggleOptionChain() { isChainOpen = !isChainOpen; const p = document.getElementById('fs_chain_panel'), b = document.getElementById('btnToggleChain'); p.style.display = isChainOpen ? 'flex' : 'none'; b.classList.toggle('chain-on', isChainOpen); b.innerText = `📋 Option Chain: ${isChainOpen ? 'ON' : 'OFF'}`; setTimeout(scheduleSmoothOverlay, 120); }
+        function toggleOptionChain() { isChainOpen = !isChainOpen; const p = document.getElementById('fs_chain_panel'), b = document.getElementById('btnToggleChain'); p.style.display = isChainOpen ? 'flex' : 'none'; b.classList.toggle('chain-on', isChainOpen); b.innerText = `📋 Chain: ${isChainOpen ? 'ON' : 'OFF'}`; setTimeout(() => { resizeAllDrawCanvases(); scheduleSmoothOverlay(); }, 120); }
         function clickFsCE(s) { selectedCE = s; loadFullScreenData(true, 'CE'); }
         function clickFsPE(s) { selectedPE = s; loadFullScreenData(true, 'PE'); }
         function formatIst(sec) { const d = new Date(sec * 1000); return `${String(d.getUTCDate()).padStart(2,'0')}/${String(d.getUTCMonth()+1).padStart(2,'0')} ${String(d.getUTCHours()).padStart(2,'0')}:${String(d.getUTCMinutes()).padStart(2,'0')}`; }
@@ -1603,7 +1866,7 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
                 try {
                     const msg = JSON.parse(evt.data);
                     if (msg.spot && !isReplayMode) {
-                        document.getElementById('fsSpotBadge').innerText = `NIFTY 50: ₹${msg.spot.toFixed(2)} ${msg.ws_live ? '🟢' : ''}`;
+                        document.getElementById('fsSpotBadge').innerText = `NIFTY: ₹${msg.spot.toFixed(2)} ${msg.ws_live ? '🟢' : ''}`;
                         if (fullPayload && fullPayload.candles && fullPayload.candles.length) {
                             const lastC = fullPayload.candles[fullPayload.candles.length - 1];
                             lastC.close = msg.spot;
@@ -1629,8 +1892,8 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
                 const tf = document.getElementById('fsTfSelect').value;
                 const d = await (await fetch(`/api/market_data?tf=${tf}&selected_ce_strike=${selectedCE}&selected_pe_strike=${selectedPE}`)).json();
                 fullPayload = d; renderFsOptionChainTable(d); if (isReplayMode) return;
-                document.getElementById('fsSpotBadge').innerText = `NIFTY 50: ₹${d.spot.toFixed(2)} ${d.ws_live ? '🟢' : ''}`;
-                document.getElementById('fsPcrBadge').innerText = `PCR: ${d.oi_summary.pcr} | ${d.oi_summary.signal}`;
+                document.getElementById('fsSpotBadge').innerText = `NIFTY: ₹${d.spot.toFixed(2)} ${d.ws_live ? '🟢' : ''}`;
+                document.getElementById('fsPcrBadge').innerText = `PCR: ${d.oi_summary.pcr}`;
                 document.getElementById('fs_lbl_ce').innerText = `CALL: ${d.active_ce} CE • ${d.levels.ce.status}`;
                 document.getElementById('fs_lbl_pe').innerText = `PUT: ${d.active_pe} PE • ${d.levels.pe.status}`;
                 const lsc = d.candles && d.candles.length ? d.candles[d.candles.length - 1] : null;
