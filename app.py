@@ -285,7 +285,6 @@ def get_spot_30d_candles(interval_str="FIVE_MINUTE"):
         return CACHE_STORE["spot_30d_candles"]
 
     all_candles = []
-    # Fast load: 1 single 10-day chunk instead of 3 slow chunks
     for chunk_idx in range(1):
         end_dt = ist_now
         start_dt = ist_now - datetime.timedelta(days=10)
@@ -516,7 +515,6 @@ def evaluate_47_70_engine(spot, spot_ema_val, atm_strike, chain):
     best_ce = valid_ce[0] if valid_ce else next((r for r in chain if r["strike"] == atm_strike), chain[len(chain)//2])
     best_pe = valid_pe[0] if valid_pe else next((r for r in chain if r["strike"] == atm_strike), chain[len(chain)//2])
 
-    # Day-lock: Keep the same Level-to-Level strike locked for the whole day
     if STRATEGY_STATE.get("locked_ce_strike", 0) > 0:
         found_ce = next((r for r in chain if r["strike"] == STRATEGY_STATE["locked_ce_strike"]), None)
         if found_ce:
@@ -638,7 +636,6 @@ def get_fast_scanner():
 
 @app.get("/api/market_data")
 def get_market_data(tf: str = "5m", expiry: str = "", selected_ce_strike: int = 0, selected_pe_strike: int = 0, _from_bg: bool = False):
-    # 10+ users support: browsers always read cached data without hitting Angel One API directly
     if (not _from_bg) and selected_ce_strike == 0 and selected_pe_strike == 0 and not expiry and tf == "5m":
         if CACHE_STORE["market_data"]:
             return CACHE_STORE["market_data"]
@@ -950,7 +947,6 @@ def _background_market_scanner():
                 STRATEGY_STATE["spot_last_alert_key"] = ""
                 STRATEGY_STATE["locked_ce_strike"] = 0
                 STRATEGY_STATE["locked_pe_strike"] = 0
-            # Single background thread fetches from Angel One so 10+ users never conflict
             if ist_now.weekday() < 5 and (9 * 60 + 15) <= (ist_now.hour * 60 + ist_now.minute) <= (15 * 60 + 30):
                 get_market_data(_from_bg=True)
             elif not CACHE_STORE["market_data"]:
@@ -1407,7 +1403,7 @@ OI_PAGE_HTML = r"""<!DOCTYPE html>
 </html>
 """
 
-# ==================== 10. PAGE 3: /replay (TRADINGVIEW STYLE FULL-SCREEN REPLAY) ====================
+# ==================== 10. PAGE 3: /replay (ANGEL ONE STYLE FULL-SCREEN REPLAY + TOOLS) ====================
 REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
 <html lang="gu">
 <head>
@@ -1419,13 +1415,15 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
         body { background: #ffffff; color: #0f172a; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
         .top-navbar { height: 46px; background: #f8fafc; border-bottom: 1.5px solid #cbd5e1; display: flex; align-items: center; justify-content: space-between; padding: 0 10px; gap: 6px; }
-        .brand { font-size: 13px; font-weight: 900; color: #0284c7; display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
+        .brand { font-size: 13px; font-weight: 900; color: #0284c7; display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
         .spot-badge { font-weight: 900; color: #047857; background: #ecfdf5; border: 1.5px solid #10b981; padding: 2px 8px; border-radius: 5px; font-size: 12px; white-space: nowrap; }
-        .btn-ctrl { background: #ffffff; color: #0f172a; border: 1px solid #94a3b8; padding: 4px 8px; border-radius: 5px; font-size: 11px; font-weight: 700; cursor: pointer; text-decoration: none; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
+        .btn-ctrl { background: #ffffff; color: #0f172a; border: 1px solid #94a3b8; padding: 4px 7px; border-radius: 5px; font-size: 11px; font-weight: 700; cursor: pointer; text-decoration: none; white-space: nowrap; display: inline-flex; align-items: center; gap: 3px; }
         .btn-ctrl:hover { background: #e0f2fe; border-color: #0284c7; }
         .btn-ctrl.chain-on { background: #0f172a; color: #ffffff; border-color: #0f172a; }
 
-        /* Layout Dropdown (TradingView style) */
+        .color-dot { width: 14px; height: 14px; border-radius: 50%; cursor: pointer; border: 1.5px solid transparent; display: inline-block; }
+        .color-dot.active { border-color: #0f172a; transform: scale(1.2); }
+
         .layout-wrap { position: relative; display: inline-block; }
         .layout-menu { display: none; position: absolute; top: 34px; right: 0; background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 8px; padding: 10px; box-shadow: 0 10px 25px rgba(0,0,0,0.15); z-index: 999; width: 220px; }
         .layout-menu.open { display: block; }
@@ -1444,14 +1442,12 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
 
         .fs-workspace { flex: 1; display: flex; width: 100%; height: calc(100vh - 82px); overflow: hidden; }
 
-        /* Left Drawing Toolbar (TradingView style) */
-        .draw-toolbar { width: 42px; min-width: 42px; background: #f8fafc; border-right: 1.5px solid #cbd5e1; display: flex; flex-direction: column; align-items: center; padding: 6px 0; gap: 4px; overflow-y: auto; z-index: 20; }
-        .tool-btn { width: 32px; height: 32px; border: 1px solid transparent; background: transparent; border-radius: 5px; cursor: pointer; font-size: 15px; display: flex; align-items: center; justify-content: center; color: #334155; }
+        .draw-toolbar { width: 44px; min-width: 44px; background: #f8fafc; border-right: 1.5px solid #cbd5e1; display: flex; flex-direction: column; align-items: center; padding: 5px 0; gap: 3px; overflow-y: auto; z-index: 20; }
+        .tool-btn { width: 34px; height: 30px; border: 1px solid transparent; background: transparent; border-radius: 5px; cursor: pointer; font-size: 14px; display: flex; align-items: center; justify-content: center; color: #334155; font-weight: 800; }
         .tool-btn:hover { background: #e2e8f0; }
         .tool-btn.active { background: #dbeafe; border-color: #0284c7; color: #0369a1; }
-        .tool-sep { width: 24px; height: 1px; background: #cbd5e1; margin: 3px 0; }
+        .tool-sep { width: 26px; height: 1px; background: #cbd5e1; margin: 2px 0; }
 
-        /* Dynamic Chart Grid Layouts */
         .full-charts-grid { flex: 1; display: flex; flex-direction: column; gap: 2px; background: #cbd5e1; min-width: 0; position: relative; }
         .full-charts-grid.ly-1 .opt-row-full { display: none; }
         .full-charts-grid.ly-1 .spot-full { flex: 1; }
@@ -1521,12 +1517,21 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
             </select>
             <button class="btn-ctrl" title="Undo Drawing" onclick="undoDrawing()">↩</button>
             <button class="btn-ctrl" title="Redo Drawing" onclick="redoDrawing()">↪</button>
+            <div style="display:inline-flex;align-items:center;gap:4px;margin-left:4px;">
+                <span class="color-dot active" style="background:#0284c7;" onclick="setDrawColor('#0284c7', this)"></span>
+                <span class="color-dot" style="background:#dc2626;" onclick="setDrawColor('#dc2626', this)"></span>
+                <span class="color-dot" style="background:#16a34a;" onclick="setDrawColor('#16a34a', this)"></span>
+                <span class="color-dot" style="background:#0f172a;" onclick="setDrawColor('#0f172a', this)"></span>
+                <span class="color-dot" style="background:#f59e0b;" onclick="setDrawColor('#f59e0b', this)"></span>
+                <select id="drawWidth" class="btn-ctrl" style="padding:2px 4px;">
+                    <option value="1">1px</option><option value="2" selected>2px</option><option value="3">3px</option>
+                </select>
+            </div>
         </div>
         <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap;">
             <button id="btnModeOI" class="btn-ctrl chain-on" onclick="setOiBarMode('OI')">📊 OI</button>
             <button id="btnModeOIChg" class="btn-ctrl" onclick="setOiBarMode('OI_CHG')">⚡ OI CHG</button>
             <button id="btnToggleChain" class="btn-ctrl" onclick="toggleOptionChain()">📋 Chain: OFF</button>
-            <!-- TradingView Layout Picker -->
             <div class="layout-wrap">
                 <button class="btn-ctrl" id="btnLayoutPicker" onclick="toggleLayoutMenu(event)">⊞ Layout ▾</button>
                 <div class="layout-menu" id="layoutMenu" onclick="event.stopPropagation()">
@@ -1559,21 +1564,27 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
             <select id="replaySpeed" class="replay-btn"><option value="1000">1x</option><option value="500" selected>2x</option><option value="250">4x</option></select>
             <span id="replayTimeLbl">--:--</span>
         </div>
-        <span id="replayHint" style="color:#1e40af; font-size:11px; font-weight:700;">LIVE MODE • ડાબી બાજુથી Drawing Tool પસંદ કરો</span>
+        <span id="replayHint" style="color:#1e40af; font-size:11px; font-weight:700;">LIVE MODE • Angel One જેવા બધા Drawing Tools ડાબી બાજુ છે</span>
     </div>
 
     <div class="fs-workspace">
-        <!-- Left Drawing Toolbar -->
         <div class="draw-toolbar">
             <button class="tool-btn active" data-tool="cursor" title="Crosshair / Cursor" onclick="selectDrawTool('cursor')">✛</button>
             <button class="tool-btn" data-tool="trendline" title="Trend Line (2 clicks)" onclick="selectDrawTool('trendline')">╱</button>
+            <button class="tool-btn" data-tool="ray" title="Ray Line (2 clicks)" onclick="selectDrawTool('ray')">↗</button>
             <button class="tool-btn" data-tool="hline" title="Horizontal Line (1 click)" onclick="selectDrawTool('hline')">─</button>
-            <button class="tool-btn" data-tool="rect" title="Rectangle Box (2 clicks)" onclick="selectDrawTool('rect')">▭</button>
+            <button class="tool-btn" data-tool="vline" title="Vertical Line (1 click)" onclick="selectDrawTool('vline')">│</button>
+            <div class="tool-sep"></div>
+            <button class="tool-btn" data-tool="fib" title="Fibonacci Retracement (2 clicks)" onclick="selectDrawTool('fib')">Fib</button>
+            <button class="tool-btn" data-tool="rect" title="Rectangle Zone (2 clicks)" onclick="selectDrawTool('rect')">▭</button>
+            <button class="tool-btn" data-tool="brush" title="Brush / Freehand" onclick="selectDrawTool('brush')">✎</button>
             <button class="tool-btn" data-tool="text" title="Add Text Note" onclick="selectDrawTool('text')">T</button>
             <div class="tool-sep"></div>
             <button class="tool-btn" data-tool="ruler" title="Measure / Ruler (2 clicks)" onclick="selectDrawTool('ruler')">📏</button>
             <button class="tool-btn" title="Zoom / Fit All" onclick="loadFullScreenData(true, 'ALL')">🔍</button>
+            <button class="tool-btn" id="btnMagnet" title="Magnet Mode" onclick="toggleMagnet()">🧲</button>
             <div class="tool-sep"></div>
+            <button class="tool-btn" id="btnLockDraw" title="Lock Drawings" onclick="toggleLockDraw()">🔓</button>
             <button class="tool-btn" id="btnHideDraw" title="Hide / Show Drawings" onclick="toggleDrawingsVisibility()">👁</button>
             <button class="tool-btn" title="Delete All Drawings" onclick="clearAllDrawings()">🗑</button>
         </div>
@@ -1625,7 +1636,6 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
         let sLines = [], cLines = [], pLines = [], oiSupResLines = [], fullPayload = null, selectedCE = 0, selectedPE = 0, isChainOpen = false, isReplayMode = false, isReplayPlaying = false, replayTimer = null, replayIndex = 0, lastRenderKey = "", rafPending = false;
         let oiBarMode = 'OI';
 
-        // ===== LAYOUT PICKER =====
         function toggleLayoutMenu(e) { e.stopPropagation(); document.getElementById('layoutMenu').classList.toggle('open'); }
         document.addEventListener('click', () => document.getElementById('layoutMenu').classList.remove('open'));
         function setChartLayout(ly) {
@@ -1636,7 +1646,6 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
             setTimeout(() => { resizeAllDrawCanvases(); scheduleSmoothOverlay(); }, 120);
         }
 
-        // ===== SYNC CROSSHAIR & TIME =====
         function syncCrosshair(src, targets) {
             src.chart.subscribeCrosshairMove(param => {
                 if (!document.getElementById('chkSyncCrosshair').checked) return;
@@ -1659,22 +1668,33 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
         }
         syncTimeRange(fsSpot, [fsCe, fsPe]);
 
-        // ===== SNAPSHOT =====
         function takeSnapshot() {
             const txt = `NIFTY: ${fullPayload ? fullPayload.spot.toFixed(2) : '--'} | PCR: ${fullPayload ? fullPayload.oi_summary.pcr : '--'}\nTime: ${new Date().toLocaleString()}`;
             navigator.clipboard?.writeText(txt).catch(()=>{});
             window.print();
         }
 
-        // ===== DRAWING TOOLS ENGINE =====
-        let activeTool = 'cursor', drawingsVisible = true;
+        let activeTool = 'cursor', drawColor = '#0284c7', drawingsVisible = true, drawLocked = false, magnetOn = false;
         const chartDrawings = { spot: [], ce: [], pe: [] };
         const undoStack = [], redoStack = [];
-        let pendingStart = null;
+        let pendingStart = null, isBrushing = false, currentBrushPts = [];
 
+        function setDrawColor(col, el) {
+            drawColor = col;
+            document.querySelectorAll('.color-dot').forEach(d => d.classList.remove('active'));
+            el.classList.add('active');
+        }
+        function toggleMagnet() { magnetOn = !magnetOn; document.getElementById('btnMagnet').classList.toggle('active', magnetOn); }
+        function toggleLockDraw() {
+            drawLocked = !drawLocked;
+            const b = document.getElementById('btnLockDraw');
+            b.classList.toggle('active', drawLocked);
+            b.innerText = drawLocked ? '🔒' : '🔓';
+        }
         function selectDrawTool(tool) {
+            if (drawLocked && tool !== 'cursor') { alert('Drawings Lock છે — પહેલા Unlock કરો.'); return; }
             activeTool = tool;
-            pendingStart = null;
+            pendingStart = null; isBrushing = false; currentBrushPts = [];
             document.querySelectorAll('.tool-btn[data-tool]').forEach(b => b.classList.toggle('active', b.dataset.tool === tool));
             document.querySelectorAll('.draw-canvas').forEach(c => c.classList.toggle('interactive', tool !== 'cursor'));
         }
@@ -1700,24 +1720,43 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
             chartDrawings[k].forEach(d => {
                 ctx.save();
                 ctx.strokeStyle = d.color || '#0284c7';
-                ctx.lineWidth = 2;
-                ctx.fillStyle = 'rgba(2,132,199,0.12)';
+                ctx.lineWidth = d.width || 2;
+                ctx.fillStyle = (d.color || '#0284c7') + '22';
                 if (d.type === 'hline') {
                     ctx.beginPath(); ctx.moveTo(0, d.y1); ctx.lineTo(cv.width, d.y1); ctx.stroke();
+                } else if (d.type === 'vline') {
+                    ctx.beginPath(); ctx.moveTo(d.x1, 0); ctx.lineTo(d.x1, cv.height); ctx.stroke();
                 } else if (d.type === 'trendline') {
                     ctx.beginPath(); ctx.moveTo(d.x1, d.y1); ctx.lineTo(d.x2, d.y2); ctx.stroke();
+                } else if (d.type === 'ray') {
+                    const dx = d.x2 - d.x1, dy = d.y2 - d.y1;
+                    ctx.beginPath(); ctx.moveTo(d.x1, d.y1); ctx.lineTo(d.x1 + dx * 20, d.y1 + dy * 20); ctx.stroke();
                 } else if (d.type === 'rect') {
                     ctx.fillRect(d.x1, d.y1, d.x2 - d.x1, d.y2 - d.y1);
                     ctx.strokeRect(d.x1, d.y1, d.x2 - d.x1, d.y2 - d.y1);
+                } else if (d.type === 'brush' && d.pts && d.pts.length > 1) {
+                    ctx.beginPath(); ctx.moveTo(d.pts[0].x, d.pts[0].y);
+                    for (let i = 1; i < d.pts.length; i++) ctx.lineTo(d.pts[i].x, d.pts[i].y);
+                    ctx.stroke();
+                } else if (d.type === 'fib') {
+                    const levels = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
+                    const colors = ['#dc2626', '#f59e0b', '#16a34a', '#0284c7', '#7c3aed', '#0d9488', '#0f172a'];
+                    levels.forEach((lv, i) => {
+                        const yy = d.y1 + (d.y2 - d.y1) * lv;
+                        ctx.strokeStyle = colors[i]; ctx.lineWidth = 1.2;
+                        ctx.beginPath(); ctx.moveTo(Math.min(d.x1, d.x2), yy); ctx.lineTo(Math.max(d.x1, d.x2) + 80, yy); ctx.stroke();
+                        ctx.fillStyle = colors[i]; ctx.font = 'bold 10px sans-serif';
+                        ctx.fillText((lv * 100).toFixed(1) + '%', Math.max(d.x1, d.x2) + 84, yy + 3);
+                    });
                 } else if (d.type === 'text') {
-                    ctx.fillStyle = '#0f172a'; ctx.font = 'bold 13px sans-serif';
+                    ctx.fillStyle = d.color || '#0f172a'; ctx.font = 'bold 13px sans-serif';
                     ctx.fillText(d.text, d.x1, d.y1);
                 } else if (d.type === 'ruler') {
                     ctx.strokeStyle = '#7c3aed'; ctx.setLineDash([4, 3]);
                     ctx.beginPath(); ctx.moveTo(d.x1, d.y1); ctx.lineTo(d.x2, d.y2); ctx.stroke();
                     ctx.setLineDash([]); ctx.fillStyle = 'rgba(124,58,237,0.9)';
                     const mx = (d.x1 + d.x2) / 2, my = (d.y1 + d.y2) / 2;
-                    ctx.fillRect(mx - 42, my - 12, 84, 20);
+                    ctx.fillRect(mx - 46, my - 12, 92, 20);
                     ctx.fillStyle = '#ffffff'; ctx.font = 'bold 11px sans-serif'; ctx.textAlign = 'center';
                     ctx.fillText(d.label, mx, my + 2);
                 }
@@ -1727,24 +1766,51 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
 
         function attachCanvasEvents(k, chartObj) {
             const cv = document.getElementById('draw_' + k);
+            cv.addEventListener('mousedown', e => {
+                if (activeTool !== 'brush' || drawLocked) return;
+                const rect = cv.getBoundingClientRect();
+                isBrushing = true;
+                currentBrushPts = [{ x: e.clientX - rect.left, y: e.clientY - rect.top }];
+            });
+            cv.addEventListener('mousemove', e => {
+                if (!isBrushing || activeTool !== 'brush') return;
+                const rect = cv.getBoundingClientRect();
+                currentBrushPts.push({ x: e.clientX - rect.left, y: e.clientY - rect.top });
+                const ctx = cv.getContext('2d');
+                ctx.strokeStyle = drawColor; ctx.lineWidth = parseInt(document.getElementById('drawWidth').value, 10) || 2;
+                const n = currentBrushPts.length;
+                ctx.beginPath(); ctx.moveTo(currentBrushPts[n-2].x, currentBrushPts[n-2].y); ctx.lineTo(currentBrushPts[n-1].x, currentBrushPts[n-1].y); ctx.stroke();
+            });
+            cv.addEventListener('mouseup', () => {
+                if (!isBrushing || activeTool !== 'brush') return;
+                isBrushing = false;
+                if (currentBrushPts.length > 1) {
+                    const item = { type: 'brush', pts: [...currentBrushPts], color: drawColor, width: parseInt(document.getElementById('drawWidth').value, 10) || 2 };
+                    chartDrawings[k].push(item); undoStack.push({ k, item }); redoStack.length = 0;
+                    redrawCanvas(k);
+                }
+                currentBrushPts = [];
+            });
+
             cv.addEventListener('click', e => {
-                if (activeTool === 'cursor') return;
+                if (activeTool === 'cursor' || activeTool === 'brush' || drawLocked) return;
                 const rect = cv.getBoundingClientRect();
                 const x = e.clientX - rect.left, y = e.clientY - rect.top;
+                const w = parseInt(document.getElementById('drawWidth').value, 10) || 2;
 
-                if (activeTool === 'hline') {
-                    const item = { type: 'hline', y1: y, color: '#0f172a' };
+                if (activeTool === 'hline' || activeTool === 'vline') {
+                    const item = { type: activeTool, x1: x, y1: y, color: drawColor, width: w };
                     chartDrawings[k].push(item); undoStack.push({ k, item }); redoStack.length = 0;
                     redrawCanvas(k); selectDrawTool('cursor');
                 } else if (activeTool === 'text') {
                     const txt = prompt('Text note lakho:');
                     if (txt) {
-                        const item = { type: 'text', x1: x, y1: y, text: txt };
+                        const item = { type: 'text', x1: x, y1: y, text: txt, color: drawColor };
                         chartDrawings[k].push(item); undoStack.push({ k, item }); redoStack.length = 0;
                         redrawCanvas(k);
                     }
                     selectDrawTool('cursor');
-                } else if (activeTool === 'trendline' || activeTool === 'rect' || activeTool === 'ruler') {
+                } else if (['trendline', 'ray', 'rect', 'fib', 'ruler'].includes(activeTool)) {
                     if (!pendingStart) {
                         const p1 = chartObj.candleSeries.coordinateToPrice(y);
                         pendingStart = { k, x, y, price: p1 };
@@ -1753,9 +1819,10 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
                         let label = '';
                         if (activeTool === 'ruler' && pendingStart.price && p2) {
                             const diff = (p2 - pendingStart.price).toFixed(1);
-                            label = (diff >= 0 ? '+' : '') + diff + ' pts';
+                            const pct = (((p2 - pendingStart.price) / pendingStart.price) * 100).toFixed(2);
+                            label = `${diff >= 0 ? '+' : ''}${diff} (${pct}%)`;
                         }
-                        const item = { type: activeTool, x1: pendingStart.x, y1: pendingStart.y, x2: x, y2: y, label, color: activeTool === 'rect' ? '#16a34a' : '#0284c7' };
+                        const item = { type: activeTool, x1: pendingStart.x, y1: pendingStart.y, x2: x, y2: y, label, color: drawColor, width: w };
                         chartDrawings[k].push(item); undoStack.push({ k, item }); redoStack.length = 0;
                         pendingStart = null; redrawCanvas(k); selectDrawTool('cursor');
                     }
@@ -1766,19 +1833,9 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
         attachCanvasEvents('ce', fsCe);
         attachCanvasEvents('pe', fsPe);
 
-        function undoDrawing() {
-            const last = undoStack.pop(); if (!last) return;
-            chartDrawings[last.k].pop(); redoStack.push(last); redrawCanvas(last.k);
-        }
-        function redoDrawing() {
-            const last = redoStack.pop(); if (!last) return;
-            chartDrawings[last.k].push(last.item); undoStack.push(last); redrawCanvas(last.k);
-        }
-        function toggleDrawingsVisibility() {
-            drawingsVisible = !drawingsVisible;
-            document.getElementById('btnHideDraw').classList.toggle('active', !drawingsVisible);
-            ['spot', 'ce', 'pe'].forEach(redrawCanvas);
-        }
+        function undoDrawing() { const last = undoStack.pop(); if (!last) return; chartDrawings[last.k].pop(); redoStack.push(last); redrawCanvas(last.k); }
+        function redoDrawing() { const last = redoStack.pop(); if (!last) return; chartDrawings[last.k].push(last.item); undoStack.push(last); redrawCanvas(last.k); }
+        function toggleDrawingsVisibility() { drawingsVisible = !drawingsVisible; document.getElementById('btnHideDraw').classList.toggle('active', !drawingsVisible); ['spot', 'ce', 'pe'].forEach(redrawCanvas); }
         function clearAllDrawings() {
             if (!confirm('Badhi j drawings delete karvi chhe?')) return;
             chartDrawings.spot = []; chartDrawings.ce = []; chartDrawings.pe = [];
@@ -1790,12 +1847,9 @@ REPLAY_PAGE_HTML = r"""<!DOCTYPE html>
             oiBarMode = mode;
             document.getElementById('btnModeOI').classList.toggle('chain-on', mode === 'OI');
             document.getElementById('btnModeOIChg').classList.toggle('chain-on', mode === 'OI_CHG');
-            document.getElementById('fs_spot_lbl').innerText = mode === 'OI_CHG'
-                ? 'NIFTY 50 SPOT • 47/70 + OI CHANGE BARS'
-                : 'NIFTY 50 SPOT • 47/70 + OI BARS';
+            document.getElementById('fs_spot_lbl').innerText = mode === 'OI_CHG' ? 'NIFTY 50 SPOT • 47/70 + OI CHANGE BARS' : 'NIFTY 50 SPOT • 47/70 + OI BARS';
             scheduleSmoothOverlay();
         }
-
         function scheduleSmoothOverlay() { if (rafPending) return; rafPending = true; requestAnimationFrame(() => { rafPending = false; if (isReplayMode && fullPayload && fullPayload.candles && replayIndex > 0) renderFsOIBars(fullPayload.candles[replayIndex - 1].close, replayIndex, fullPayload.candles.length); else renderFsOIBars(); updateTimerPositionsOnly(); }); }
         function toggleOptionChain() { isChainOpen = !isChainOpen; const p = document.getElementById('fs_chain_panel'), b = document.getElementById('btnToggleChain'); p.style.display = isChainOpen ? 'flex' : 'none'; b.classList.toggle('chain-on', isChainOpen); b.innerText = `📋 Chain: ${isChainOpen ? 'ON' : 'OFF'}`; setTimeout(() => { resizeAllDrawCanvases(); scheduleSmoothOverlay(); }, 120); }
         function clickFsCE(s) { selectedCE = s; loadFullScreenData(true, 'CE'); }
